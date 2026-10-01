@@ -1,52 +1,52 @@
 from playwright.sync_api import Locator, Page, expect
 
-from tests.constants.timeouts import Timeout
 from tests.ui.pages.base_page import BasePage
 
 
 class PaymentPage(BasePage):
+    hydration_marker = "form"
+
+    MAX_TICKETS = 5
+    CARD_NUMBER_ERROR = "Номер карты должен содержать 16 цифр"
+    EMPTY_FIELD_ERROR = "Не может быть пустым"
+    REJECTED_CARD_TOAST = "Неверные данные карты"
+    SUCCESS_TOAST = "Оплата прошла успешно"
+    SUCCESS_MESSAGE = "Спасибо за покупку"
+
     def __init__(self, page: Page):
         super().__init__(page)
-        self.movie_title: Locator = page.locator("h3", has_text="Покупка билета").locator("xpath=following-sibling::p")
-        self.price: Locator = page.locator("div:has(label:text('Сумма к оплате')) p.text-3xl")
-        self.amount_input: Locator = page.locator("#amount")
-        self.card_number_input: Locator = page.locator("#card\\.cardNumber")
-        self.card_holder_input: Locator = page.locator("#card\\.cardholderName")
-        self.month_select: Locator = page.get_by_role("combobox", name="Месяц")
-        self.year_select: Locator = page.get_by_role("combobox", name="Год")
-        self.cvc_input: Locator = page.locator("#cvc")
-        self.submit_button: Locator = page.get_by_role("button", name="Оплатить")
+        self.heading: Locator = page.get_by_role("heading", name="Покупка билета")
+        self.movie_title: Locator = self.heading.locator("xpath=following-sibling::p")
+        self.amount_input: Locator = self.by_qa("payment_amount_input")
+        self.card_number_input: Locator = self.by_qa("payment_card_number_input")
+        self.card_holder_input: Locator = self.by_qa("payment_card_holder_input")
+        self.month_select: Locator = self.by_qa("payment_card_month_select")
+        self.year_select: Locator = self.by_qa("payment_card_year_select")
+        self.cvc_input: Locator = self.by_qa("payment_card_cvc_input")
+        self.submit_button: Locator = self.by_qa("payment_submit_button")
+        self.total: Locator = page.get_by_text("Сумма к оплате").locator("xpath=following-sibling::p")
+        self.field_errors: Locator = page.locator("form p.text-red-500")
+        self.success_message: Locator = page.get_by_text(self.SUCCESS_MESSAGE)
 
-    def open(self, movie_id: int):
-        super().open(f"/payment?movieId={movie_id}")
+    def open_for_movie(self, movie_id: int) -> None:
+        self.open_path(f"/payment?movieId={movie_id}")
 
-    def fill_payment_details(
-        self, card_number: str, card_holder: str, month: str, year: str, cvc: str, amount: int = 1
-    ):
-        self.amount_input.fill(str(amount))
-        self.card_number_input.fill(card_number)
-        self.card_holder_input.fill(card_holder)
+    def _choose(self, select: Locator, option: str) -> None:
+        select.click()
+        self.page.get_by_role("option", name=option, exact=True).click()
 
-        self.month_select.click()
-        self.page.get_by_role("option", name=month).click()
-
+    def available_years(self) -> list[str]:
         self.year_select.click()
-        self.page.get_by_role("option", name=year).click()
+        years = self.page.get_by_role("option").all_inner_texts()
+        self.page.keyboard.press("Escape")
+        return years
 
+    def fill_card(self, *, number: str, holder: str, month: str, year: str, cvc: str) -> None:
+        self.card_number_input.fill(number)
+        self.card_holder_input.fill(holder)
+        self._choose(self.month_select, month)
+        self._choose(self.year_select, year)
         self.cvc_input.fill(cvc)
 
-    def submit_payment(self):
-        self.submit_button.click()
-
-    def check_movie_title_is_visible(self, title_part: str):
-        expect(self.movie_title).to_contain_text(title_part)
-
-    def check_price_is_visible(self):
-        expect(self.price).to_be_visible()
-
-    def check_submit_button_is_disabled(self):
-        expect(self.submit_button).to_be_disabled()
-
-    def check_validation_error_is_visible(self, message: str):
-        error_locator = self.page.get_by_text(message)
-        expect(error_locator).to_be_visible(timeout=Timeout.FIVE_SECONDS.value)
+    def expect_field_error(self, message: str) -> None:
+        expect(self.field_errors.filter(has_text=message).first).to_be_visible()

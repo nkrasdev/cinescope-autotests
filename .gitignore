@@ -86,6 +86,9 @@ temp/
 *.xls
 *.json.bak
 
+# Playwright MCP session output
+.playwright-mcp/
+
 # Screenshots
 screenshots/
 *.png

@@ -1,30 +1,34 @@
 from playwright.sync_api import Locator, Page, expect
 
-from tests.constants.timeouts import Timeout
-from tests.models.request_models import UserCreate
 from tests.ui.pages.base_page import BasePage
 
 
 class LoginPage(BasePage):
+    path = "/login"
+    hydration_marker = "form"
+
+    SUCCESS_TOAST = "Вы вошли в аккаунт"
+    INVALID_CREDENTIALS_TOAST = "Неверная почта или пароль"
+    EMPTY_EMAIL_ERROR = "Поле email не может быть пустым"
+    EMPTY_PASSWORD_ERROR = "Поле пароль не может быть пустым"  # nosec B105
+
     def __init__(self, page: Page):
         super().__init__(page)
-        self.email_input: Locator = page.locator("#email")
-        self.password_input: Locator = page.locator("#password")
-        self.submit_button: Locator = page.locator("form").get_by_role("button", name="Войти")
-        self.profile_button: Locator = page.get_by_role("button", name="Профиль")
+        self.email_input: Locator = self.by_qa("login_email_input")
+        self.password_input: Locator = self.by_qa("login_password_input")
+        self.submit_button: Locator = self.by_qa("login_submit_button")
+        self.register_link: Locator = page.get_by_role("link", name="Зарегистрироваться")
+        self.field_errors: Locator = page.locator("form p.text-red-500")
 
-    def open(self):
-        super().open("/login")
-
-    def login(self, user: UserCreate, password: str):
-        self.email_input.fill(user.email)
+    def login(self, email: str, password: str) -> None:
+        self.email_input.fill(email)
         self.password_input.fill(password)
         self.submit_button.click()
 
-    def check_user_is_logged_in(self):
-        expect(self.page.get_by_text("Вы вошли в аккаунт")).to_be_visible(timeout=Timeout.TEN_SECONDS.value)
-        expect(self.profile_button).to_be_visible()
+    def expect_logged_in(self) -> None:
+        self.expect_toast(self.SUCCESS_TOAST)
+        self.expect_path("/")
+        self.expect_authorized_header()
 
-    def check_error_message(self, message: str):
-        error_locator = self.page.get_by_text(message)
-        expect(error_locator).to_be_visible()
+    def expect_field_errors(self, *messages: str) -> None:
+        expect(self.field_errors).to_have_text(list(messages))

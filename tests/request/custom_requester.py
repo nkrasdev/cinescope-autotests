@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from typing import Any
 
@@ -12,7 +12,9 @@ from pydantic import ValidationError
 
 from tests.models.response_models import ErrorResponse
 from tests.utils.logging_utils import log_event
-from tests.utils.sensitive_data import redact_data, sanitize_body, sanitize_url
+from tests.utils.sensitive_data import redact_data, redact_header_value, sanitize_body, sanitize_url
+
+HTTP_BAD_GATEWAY = 502
 
 
 class CustomRequester:
@@ -20,6 +22,7 @@ class CustomRequester:
     DEFAULT_TIMEOUT_SECONDS = 30
     RETRYABLE_EXCEPTIONS = (requests.exceptions.Timeout, requests.exceptions.ConnectionError)
     RETRYABLE_METHODS = frozenset({"DELETE", "GET", "HEAD", "OPTIONS", "PUT"})
+    GATEWAY_ERROR_STATUSES = frozenset({HTTP_BAD_GATEWAY, 503, 504})
     MAX_REQUEST_ATTEMPTS = 2
     RETRY_DELAY_SECONDS = 1.0
     SLEEP_FN = staticmethod(time.sleep)
@@ -42,11 +45,10 @@ class CustomRequester:
         data: Any = None,
         json_data: Any = None,
         expected_status: int | None = None,
-        redact_url_path: bool = False,
         **request_options: Any,
     ) -> requests.Response:
         url = self._build_url(endpoint)
-        reporting_url = sanitize_url(url, redact_path=redact_url_path)
+        reporting_url = sanitize_url(url)
 
         request_options.setdefault("timeout", self.DEFAULT_TIMEOUT_SECONDS)
         if params is not None:
@@ -60,35 +62,55 @@ class CustomRequester:
         with allure.step(step_name):
             self._attach_request_details(method, reporting_url, params, data, json_data)
 
-            response = None
-            for attempt in range(1, self.MAX_REQUEST_ATTEMPTS + 1):
-                try:
-                    response = self.session.request(method, url, **request_options)
-                    break
-                except self.RETRYABLE_EXCEPTIONS as exc:
-                    if method.upper() not in self.RETRYABLE_METHODS or attempt == self.MAX_REQUEST_ATTEMPTS:
-                        raise
-                    log_event(
-                        self.logger,
-                        "http",
-                        "retry",
-                        level=logging.WARNING,
-                        method=method.upper(),
-                        url=reporting_url,
-                        error_type=type(exc).__name__,
-                        attempt=attempt + 1,
-                        max_attempts=self.MAX_REQUEST_ATTEMPTS,
-                        delay_sec=self.RETRY_DELAY_SECONDS,
-                    )
-                    self.SLEEP_FN(self.RETRY_DELAY_SECONDS)
-
-            if response is None:
-                raise RuntimeError(f"Не удалось выполнить запрос {method.upper()} {reporting_url}")
+            response = self._request_with_retries(method.upper(), url, reporting_url, request_options)
             self._attach_response_details(response)
-            self.log_request_and_response(response, redact_url_path=redact_url_path)
+            self.log_request_and_response(response)
             self._assert_expected_status(response, expected_status)
 
             return response
+
+    def _request_with_retries(
+        self,
+        method: str,
+        url: str,
+        reporting_url: str,
+        request_options: dict[str, Any],
+    ) -> requests.Response:
+        for attempt in range(1, self.MAX_REQUEST_ATTEMPTS + 1):
+            is_last_attempt = attempt == self.MAX_REQUEST_ATTEMPTS
+            try:
+                response = self.session.request(method, url, **request_options)
+            except self.RETRYABLE_EXCEPTIONS as exc:
+                if is_last_attempt or method not in self.RETRYABLE_METHODS:
+                    raise
+                retry_reason = type(exc).__name__
+            else:
+                if is_last_attempt or not self._is_retryable_gateway_error(method, response.status_code):
+                    return response
+                retry_reason = f"HTTP {response.status_code}"
+
+            log_event(
+                self.logger,
+                "http",
+                "retry",
+                level=logging.WARNING,
+                method=method,
+                url=reporting_url,
+                error_type=retry_reason,
+                attempt=attempt + 1,
+                max_attempts=self.MAX_REQUEST_ATTEMPTS,
+                delay_sec=self.RETRY_DELAY_SECONDS,
+            )
+            self.SLEEP_FN(self.RETRY_DELAY_SECONDS)
+
+        raise RuntimeError(f"Не удалось выполнить запрос {method} {reporting_url}")
+
+    def _is_retryable_gateway_error(self, method: str, status_code: int) -> bool:
+        """Proxy errors of the stand: the application did not produce this response itself."""
+        if status_code == HTTP_BAD_GATEWAY:
+            # The proxy could not reach the service at all, so even a non-idempotent request was not applied.
+            return True
+        return status_code in self.GATEWAY_ERROR_STATUSES and method in self.RETRYABLE_METHODS
 
     def get(
         self,
@@ -96,17 +118,9 @@ class CustomRequester:
         params: Mapping[str, Any] | None = None,
         *,
         expected_status: int | None = None,
-        redact_url_path: bool = False,
         **request_options: Any,
     ) -> requests.Response:
-        return self._send_request(
-            "GET",
-            endpoint,
-            params=params,
-            expected_status=expected_status,
-            redact_url_path=redact_url_path,
-            **request_options,
-        )
+        return self._send_request("GET", endpoint, params=params, expected_status=expected_status, **request_options)
 
     def post(
         self,
@@ -194,6 +208,24 @@ class CustomRequester:
 
         return ErrorResponse.model_validate({"status_code": response.status_code, "message": str(payload)})
 
+    def parse_response[ParsedT](
+        self,
+        response: requests.Response,
+        parse: Callable[[Any], ParsedT],
+        *,
+        domain: str,
+        action: str,
+        **context: Any,
+    ) -> ParsedT | ErrorResponse:
+        """Validate a 2xx body with `parse`; turn any other response into ErrorResponse."""
+        if not response.ok:
+            return self.parse_and_log_error(
+                response, domain=domain, action=f"{action}_failed", level=logging.WARNING, **context
+            )
+        parsed = parse(response.json())
+        log_event(self.logger, domain, f"{action}_success", **context)
+        return parsed
+
     def parse_and_log_error(
         self,
         response: requests.Response,
@@ -268,18 +300,15 @@ class CustomRequester:
     def _escape_single_quotes(value: str) -> str:
         return value.replace("'", "'\"'\"'")
 
-    def log_request_and_response(self, response: requests.Response, *, redact_url_path: bool = False) -> None:
+    def log_request_and_response(self, response: requests.Response) -> None:
         try:
             request = response.request
             headers_list: list[str] = []
             for header, value in request.headers.items():
-                display_value = value
-                if header.lower() == "authorization":
-                    display_value = "Bearer <redacted>"
-                headers_list.append(f"-H '{header}: {display_value}'")
+                headers_list.append(f"-H '{header}: {redact_header_value(header, value)}'")
             headers_str = " \\\n".join(headers_list)
             full_test_name = f"pytest {os.environ.get('PYTEST_CURRENT_TEST', '').replace(' (call)', '')}"
-            sanitized_url = sanitize_url(request.url or "", redact_path=redact_url_path)
+            sanitized_url = sanitize_url(request.url or "")
 
             body = ""
             if hasattr(request, "body") and request.body is not None:

@@ -153,7 +153,10 @@ jobs:
         run: uv run --frozen playwright install --with-deps chromium
 
       - name: Run UI tests
-        run: uv run --frozen pytest tests/ui -m "ui" -n 2 --dist loadgroup
+        run: >-
+          uv run --frozen pytest tests/ui -m "ui"
+          -n 2 --dist loadgroup
+          --tracing retain-on-failure --screenshot only-on-failure --output test-results
 
       - name: Upload UI-test reports
         if: ${{ !cancelled() }}

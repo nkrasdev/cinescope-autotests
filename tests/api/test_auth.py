@@ -3,7 +3,10 @@ from uuid import uuid4
 import allure
 import pytest
 
-from tests.models.response_models import ErrorResponse, LoginResponse
+from tests.models.response_models import LoginResponse, LogoutResponse, RefreshedTokens
+from tests.models.user_models import User
+from tests.utils.assertions import assert_error_response, assert_model
+from tests.utils.data_generator import UserDataGenerator
 from tests.utils.decorators import allure_test_details
 
 
@@ -23,30 +26,21 @@ class TestAuthentication:
         severity=allure.severity_level.CRITICAL,
     )
     def test_registered_user_can_login(self, new_registered_user):
-        with allure.step("Получение данных нового зарегистрированного пользователя (через фикстуру)"):
-            api_manager, user_payload = new_registered_user
+        api_manager, user_payload = new_registered_user
 
         with allure.step("Попытка входа в систему с учетными данными нового пользователя"):
-            login_response = api_manager.auth_api.login(
-                email=user_payload.email, password=user_payload.password, expected_status=201
+            response = api_manager.auth_api.login(
+                email=user_payload.email, password=user_payload.password, expected_status=200
             )
 
-        with allure.step("Проверка, что ответ API имеет ожидаемый тип LoginResponse"):
-            assert isinstance(login_response, LoginResponse), (
-                f"Ожидался LoginResponse, получен {type(login_response).__name__}"
-            )
-
-        with allure.step("Проверка успешного ответа и наличия токена доступа"):
-            assert login_response.access_token is not None, "Токен доступа не должен быть пустым"
-
-        with allure.step("Проверка данных пользователя в ответе"):
-            user_object = login_response.user
-            assert user_object.email == user_payload.email, f"Email пользователя должен быть {user_payload.email}"
-            assert user_object.full_name == user_payload.full_name, (
-                f"Имя пользователя должно быть {user_payload.full_name}"
-            )
-            assert user_object.roles == ["USER"], "Роль пользователя должна быть 'USER'"
-            assert user_object.id is not None, "ID пользователя не должен быть пустым"
+        with allure.step("Проверка токена и данных пользователя в ответе"):
+            login_response = assert_model(response, LoginResponse)
+            assert login_response.access_token, "Токен доступа не должен быть пустым"
+            assert login_response.expires_in > 0
+            assert login_response.user.email == user_payload.email
+            assert login_response.user.full_name == user_payload.full_name
+            assert login_response.user.roles == ["USER"], "Роль пользователя должна быть 'USER'"
+            assert login_response.user.id
 
 
 @allure.epic("Аутентификация")
@@ -62,14 +56,13 @@ class TestLoginErrors:
         created_user = admin_user_factory.create()
 
         with allure.step("Попытка входа с неверным паролем"):
-            wrong_password = f"Wrong-{uuid4().hex}"
             response = api_manager.auth_api.login(
                 email=created_user.credentials.email,
-                password=wrong_password,
+                password=f"Wrong-{uuid4().hex}",
                 expected_status=401,
             )
-        assert isinstance(response, ErrorResponse), f"Ожидался ErrorResponse, получен {type(response)}"
-        assert response.status_code == 401
+        assert_error_response(response, 401)
+        assert "Authorization" not in api_manager.session.headers, "Неуспешный вход не должен выдавать токен"
 
     @allure_test_details(
         story="Ошибки входа",
@@ -79,14 +72,12 @@ class TestLoginErrors:
     )
     def test_login_with_unknown_email(self, api_manager):
         with allure.step("Попытка входа с несуществующим email"):
-            synthetic_password = f"Synthetic-{uuid4().hex}"
             response = api_manager.auth_api.login(
-                email="nonexistent-autotest-404@example.com",
-                password=synthetic_password,
+                email=UserDataGenerator.generate_random_email(),
+                password=f"Synthetic-{uuid4().hex}",
                 expected_status=401,
             )
-        assert isinstance(response, ErrorResponse), f"Ожидался ErrorResponse, получен {type(response)}"
-        assert response.status_code == 401
+        assert_error_response(response, 401)
 
     @allure_test_details(
         story="Ошибки входа",
@@ -105,8 +96,7 @@ class TestLoginErrors:
                 password=created_user.credentials.password,
                 expected_status=403,
             )
-        assert isinstance(response, ErrorResponse), f"Ожидался ErrorResponse, получен {type(response)}"
-        assert response.status_code == 403
+        assert_error_response(response, 403)
 
 
 @allure.epic("Аутентификация")
@@ -124,6 +114,8 @@ class TestRegistration:
 
         assert registered_user.user.email == registered_user.credentials.email
         assert registered_user.user.full_name == registered_user.credentials.full_name
+        assert registered_user.user.roles == ["USER"]
+        assert not registered_user.user.banned
 
     @allure_test_details(
         story="Ошибки регистрации",
@@ -134,8 +126,22 @@ class TestRegistration:
     def test_register_bad_request_empty_body(self, api_manager):
         with allure.step("Отправка запроса регистрации с пустым телом"):
             response = api_manager.auth_api.register(user_data={}, expected_status=400)
-        assert isinstance(response, ErrorResponse), f"Ожидался ErrorResponse, получен {type(response)}"
-        assert response.status_code == 400
+        assert_error_response(response, 400)
+
+    @allure_test_details(
+        story="Ошибки регистрации",
+        title="Проверка ошибки регистрации с несовпадающими паролями",
+        description="Проверка, что API возвращает 400, если passwordRepeat отличается от password.",
+        severity=allure.severity_level.NORMAL,
+    )
+    def test_register_mismatched_passwords(self, api_manager, user_credentials, faker_instance):
+        credentials, _ = user_credentials
+        registration_payload = credentials.model_dump(by_alias=True)
+        registration_payload["passwordRepeat"] = UserDataGenerator.generate_random_password(faker_instance)
+
+        with allure.step("Регистрация с другим значением passwordRepeat"):
+            response = api_manager.auth_api.register(user_data=registration_payload, expected_status=400)
+        assert_error_response(response, 400)
 
     @allure_test_details(
         story="Ошибки регистрации",
@@ -150,53 +156,75 @@ class TestRegistration:
 
         with allure.step("Повторная регистрация с тем же email"):
             response = api_manager.auth_api.register(user_data=registration_payload, expected_status=409)
-        assert isinstance(response, ErrorResponse), f"Ожидался ErrorResponse, получен {type(response)}"
-        assert response.status_code == 409
+        assert_error_response(response, 409)
 
 
 @allure.epic("Аутентификация")
 @allure.feature("Сессия")
 class TestSession:
     @allure_test_details(
-        story="Обновление токена",
-        title="Проверка обновления токенов авторизованного пользователя",
-        description="Проверка, что refresh-токен обновляется для авторизованного пользователя.",
+        story="Текущий пользователь",
+        title="Проверка получения текущего пользователя по токену",
+        description="Проверка, что GET /user/me возвращает данные пользователя, которому выдан токен.",
         severity=allure.severity_level.NORMAL,
     )
-    def test_refresh_tokens(self, new_registered_user):
-        api_manager, user_payload = new_registered_user
-        api_manager.auth_api.login(email=user_payload.email, password=user_payload.password)
+    def test_get_current_user(self, logged_in_user):
+        api_manager, user_id = logged_in_user
+
+        with allure.step("Запрос данных текущего пользователя"):
+            current_user = assert_model(api_manager.users_api.get_current_user(expected_status=200), User)
+        assert current_user.id == user_id
+
+    @allure_test_details(
+        story="Обновление токена",
+        title="Проверка обновления токенов авторизованного пользователя",
+        description="Проверка, что refresh выдаёт новый access-токен, с которым API продолжает узнавать пользователя.",
+        severity=allure.severity_level.NORMAL,
+    )
+    def test_refresh_tokens(self, logged_in_user):
+        api_manager, user_id = logged_in_user
+
         with allure.step("Запрос обновления токенов"):
-            response = api_manager.auth_api.refresh_token(expected_status=201)
-        assert isinstance(response, dict), "Ожидался ответ в виде словаря"
+            refreshed_tokens = assert_model(api_manager.auth_api.refresh_token(expected_status=200), RefreshedTokens)
+        assert refreshed_tokens.access_token
+        assert refreshed_tokens.expires_in > 0
+
+        with allure.step("Запрос текущего пользователя с новым токеном"):
+            assert api_manager.session.headers["Authorization"] == f"Bearer {refreshed_tokens.access_token}"
+            current_user = assert_model(api_manager.users_api.get_current_user(expected_status=200), User)
+        assert current_user.id == user_id
 
     @allure_test_details(
         story="Выход из аккаунта",
         title="Проверка выхода авторизованного пользователя",
-        description="Проверка, что logout возвращает успешный ответ.",
+        description="Проверка, что после logout refresh-токен перестаёт действовать.",
         severity=allure.severity_level.NORMAL,
     )
-    def test_logout(self, new_registered_user):
-        api_manager, user_payload = new_registered_user
-        api_manager.auth_api.login(email=user_payload.email, password=user_payload.password)
+    def test_logout(self, logged_in_user):
+        api_manager, _ = logged_in_user
+
         with allure.step("Запрос logout"):
-            response = api_manager.auth_api.logout(expected_status=200)
-        assert isinstance(response, dict), "Ожидался ответ в виде словаря"
+            logout_response = assert_model(api_manager.auth_api.logout(expected_status=200), LogoutResponse)
+        assert logout_response.message
+
+        with allure.step("Попытка обновить токены после выхода"):
+            response = api_manager.auth_api.refresh_token(expected_status=401)
+        assert_error_response(response, 401)
 
     @allure_test_details(
         story="Подтверждение email",
         title="Проверка подтверждения email с невалидным токеном",
-        description="Проверка, что API возвращает ошибку при подтверждении email с невалидным токеном.",
+        description="Проверка, что GET /confirm?token=... отклоняет несуществующий токен с ошибкой 400.",
         severity=allure.severity_level.MINOR,
     )
     def test_confirm_email_invalid_token(self, api_manager):
         with allure.step("Запрос подтверждения email с невалидным токеном"):
             response = api_manager.auth_api.confirm_email(
                 token="invalid-token",  # nosec B106
-                expected_status=404,
+                expected_status=400,
             )
-        assert isinstance(response, ErrorResponse), f"Ожидался ответ ErrorResponse, но получен {type(response)}"
-        assert response.status_code == 404
+        error = assert_error_response(response, 400)
+        assert "токен" in error.message_text.lower()
 
     @allure_test_details(
         story="Обновление токена",
@@ -207,5 +235,4 @@ class TestSession:
     def test_refresh_tokens_unauthorized(self, api_manager):
         with allure.step("Запрос обновления токенов без авторизации"):
             response = api_manager.auth_api.refresh_token(expected_status=401)
-        assert isinstance(response, ErrorResponse), f"Ожидался ErrorResponse, получен {type(response)}"
-        assert response.status_code == 401
+        assert_error_response(response, 401)

@@ -2,12 +2,13 @@ import allure
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.models.movie_models import Movie
+from tests.constants.endpoints import NON_EXISTENT_ID
+from tests.models.movie_models import Movie, Review
 from tests.models.request_models import UserCreate
-from tests.ui.auth_fallback import xfail_if_dev_auth_form_fallback
-from tests.ui.pages.login_page import LoginPage
 from tests.ui.pages.movie_details_page import MovieDetailsPage, is_payment_url_for_movie
 from tests.utils.decorators import allure_test_details
+
+REVIEW_TEXT = "Отзыв, оставленный UI-автотестом"
 
 
 @pytest.mark.ui
@@ -16,66 +17,151 @@ from tests.utils.decorators import allure_test_details
 class TestMovieDetailsPage:
     @allure_test_details(
         story="Отображение элементов",
-        title="Отображение деталей фильма",
-        description="Проверка, что на странице деталей фильма корректно отображаются его основные атрибуты (название, описание и т.д.).",
-        severity=allure.severity_level.NORMAL,
-    )
-    def test_movie_details_are_visible(self, page: Page, created_movie: Movie):
-        movie_details_page = MovieDetailsPage(page)
-        with allure.step("Открыть страницу деталей фильма"):
-            movie_details_page.open(created_movie.id)
-        with allure.step("Проверить видимость всех элементов с деталями фильма"):
-            movie_details_page.check_movie_details_are_visible()
-
-    @allure_test_details(
-        story="Отображение элементов",
         title="Проверка контента на странице деталей фильма",
-        description="Проверка, что на странице деталей фильма корректно отображаются его название, описание и жанр.",
+        description="Проверка, что страница показывает название, описание, жанр, рейтинг и цену созданного фильма.",
         severity=allure.severity_level.CRITICAL,
     )
+    @pytest.mark.smoke
     def test_movie_details_content(self, page: Page, created_movie: Movie):
-        movie_details_page = MovieDetailsPage(page)
-        with allure.step("Открыть страницу деталей фильма"):
-            movie_details_page.open(created_movie.id)
-        with allure.step("Проверить, что название фильма, описание и жанр соответствуют ожидаемым"):
-            expect(movie_details_page.movie_title).to_have_text(created_movie.name)
-            expect(movie_details_page.movie_description).to_have_text(created_movie.description)
-            expect(movie_details_page.movie_genre).to_contain_text(created_movie.genre.name)
+        details_page = MovieDetailsPage(page)
+        details_page.open_movie(created_movie.id)
+
+        expect(details_page.movie_title).to_have_text(created_movie.name)
+        expect(details_page.movie_description).to_have_text(created_movie.description)
+        expect(details_page.movie_genre).to_have_text(f"Жанр: {created_movie.genre.name}")
+        details_page.expect_rating(0)
+        expect(details_page.buy_ticket_button).to_contain_text("Купить билет")
+        expect(details_page.buy_ticket_button).to_contain_text(f"{created_movie.price} руб.")
 
     @allure_test_details(
-        story="Отображение элементов",
-        title="Отображение секции с отзывами",
-        description="Проверка, что на странице деталей фильма отображается секция с отзывами и сообщение об их отсутствии.",
+        story="Отзывы",
+        title="Гость видит пустой список отзывов без формы",
+        description="Проверка, что у нового фильма показано сообщение об отсутствии отзывов, а форма отзыва доступна только после входа.",
         severity=allure.severity_level.NORMAL,
     )
-    def test_reviews_section_is_visible(self, page: Page, created_movie: Movie):
-        movie_details_page = MovieDetailsPage(page)
-        with allure.step("Открыть страницу деталей фильма"):
-            movie_details_page.open(created_movie.id)
-        with allure.step("Проверить видимость секции отзывов и сообщения 'Нет отзывов'"):
-            movie_details_page.check_reviews_section_is_visible()
-            movie_details_page.check_no_reviews_message_is_visible()
+    def test_guest_sees_empty_reviews_without_form(self, page: Page, created_movie: Movie):
+        details_page = MovieDetailsPage(page)
+        details_page.open_movie(created_movie.id)
+
+        expect(details_page.reviews_title).to_be_visible()
+        expect(details_page.no_reviews_message).to_be_visible()
+        expect(details_page.review_input).to_be_hidden()
+        expect(details_page.review_submit_button).to_be_hidden()
+
+    @allure_test_details(
+        story="Отзывы",
+        title="Гость видит отзыв другого пользователя",
+        description="Проверка, что отзыв, созданный через API, отображается на странице с автором, текстом и оценкой.",
+        severity=allure.severity_level.NORMAL,
+    )
+    def test_guest_sees_existing_review(self, page: Page, logged_in_user, registered_user: UserCreate, created_movie):
+        api_manager, _ = logged_in_user
+        api_manager.movies_api.create_review(created_movie.id, {"rating": 4, "text": REVIEW_TEXT}, expected_status=201)
+
+        details_page = MovieDetailsPage(page)
+        details_page.open_movie(created_movie.id)
+
+        details_page.expect_review(author=registered_user.full_name, text=REVIEW_TEXT, rating=4)
+        details_page.expect_rating(4)
+        expect(details_page.no_reviews_message).to_be_hidden()
+
+    @allure_test_details(
+        story="Отзывы",
+        title="Авторизованный пользователь оставляет отзыв",
+        description="""
+        Шаги:
+        1. Войти пользователем и открыть страницу фильма.
+        2. Написать отзыв с оценкой 3 и отправить.
+        3. Проверить уведомление, отзыв на странице и обновлённый рейтинг фильма.
+        4. Проверить через API, что отзыв сохранён.
+        """,
+        severity=allure.severity_level.CRITICAL,
+    )
+    def test_user_creates_review(
+        self, logged_in_page: Page, registered_user: UserCreate, guest_api_manager, created_movie: Movie
+    ):
+        details_page = MovieDetailsPage(logged_in_page)
+        details_page.open_movie(created_movie.id)
+
+        with allure.step("Написать и отправить отзыв"):
+            details_page.write_review(REVIEW_TEXT, rating=3)
+
+        with allure.step("Проверить отзыв на странице"):
+            details_page.expect_toast(MovieDetailsPage.REVIEW_CREATED_TOAST)
+            details_page.expect_review(author=registered_user.full_name, text=REVIEW_TEXT, rating=3)
+            details_page.expect_rating(3)
+            expect(details_page.review_input).to_be_hidden()
+            expect(details_page.review_actions_button).to_be_visible()
+
+        with allure.step("Проверить через API, что отзыв сохранён"):
+            reviews = guest_api_manager.movies_api.get_reviews(created_movie.id, expected_status=200)
+            assert isinstance(reviews, list)
+            assert [(review.text, review.rating) for review in reviews if isinstance(review, Review)] == [
+                (REVIEW_TEXT, 3)
+            ]
+
+    @allure_test_details(
+        story="Отзывы",
+        title="Пустой отзыв не отправляется",
+        description="Проверка, что при отправке отзыва без текста показывается ошибка и отзыв не создаётся.",
+        severity=allure.severity_level.NORMAL,
+    )
+    def test_empty_review_is_rejected(self, logged_in_page: Page, guest_api_manager, created_movie: Movie):
+        details_page = MovieDetailsPage(logged_in_page)
+        details_page.open_movie(created_movie.id)
+
+        details_page.review_submit_button.click()
+
+        details_page.expect_toast(MovieDetailsPage.EMPTY_REVIEW_TOAST)
+        expect(details_page.no_reviews_message).to_be_visible()
+        assert guest_api_manager.movies_api.get_reviews(created_movie.id, expected_status=200) == []
+
+    @allure_test_details(
+        story="Отзывы",
+        title="Пользователь удаляет свой отзыв",
+        description="Проверка, что после удаления отзыв пропадает со страницы и форма отзыва снова доступна.",
+        severity=allure.severity_level.NORMAL,
+    )
+    def test_user_deletes_own_review(self, logged_in_page: Page, guest_api_manager, created_movie: Movie):
+        details_page = MovieDetailsPage(logged_in_page)
+        details_page.open_movie(created_movie.id)
+        details_page.write_review(REVIEW_TEXT)
+        details_page.expect_toast(MovieDetailsPage.REVIEW_CREATED_TOAST)
+
+        details_page.delete_own_review()
+
+        details_page.expect_toast(MovieDetailsPage.REVIEW_DELETED_TOAST)
+        expect(details_page.no_reviews_message).to_be_visible()
+        expect(details_page.review_input).to_be_visible()
+        assert guest_api_manager.movies_api.get_reviews(created_movie.id, expected_status=200) == []
 
     @allure_test_details(
         story="Навигация",
         title="Кнопка 'Купить билет' перенаправляет на страницу оплаты",
-        description="Проверка, что после клика на кнопку 'Купить билет' залогиненный пользователь попадает на страницу оплаты именно этого фильма.",
+        description="Проверка, что залогиненный пользователь попадает на страницу оплаты именно этого фильма.",
         severity=allure.severity_level.CRITICAL,
     )
-    def test_buy_ticket_button_redirects_to_payment_page(
-        self, page: Page, registered_user_by_api_ui: UserCreate, created_movie: Movie
-    ):
-        movie_details_page = MovieDetailsPage(page)
-        with allure.step("Авторизоваться пользователем"):
-            login_page = LoginPage(page)
-            login_page.open()
-            login_page.login(registered_user_by_api_ui, registered_user_by_api_ui.password)
-            xfail_if_dev_auth_form_fallback(page)
-            login_page.check_user_is_logged_in()
+    def test_buy_ticket_button_redirects_to_payment_page(self, logged_in_page: Page, created_movie: Movie):
+        details_page = MovieDetailsPage(logged_in_page)
+        details_page.open_movie(created_movie.id)
 
-        with allure.step("Открыть страницу фильма и нажать 'Купить билет'"):
-            movie_details_page.open(created_movie.id)
-            movie_details_page.click_buy_ticket_button(created_movie.id)
+        details_page.buy_ticket(created_movie.id)
 
-        with allure.step("Проверить URL страницы оплаты"):
-            assert is_payment_url_for_movie(page.url, created_movie.id)
+        assert is_payment_url_for_movie(logged_in_page.url, created_movie.id)
+        expect(logged_in_page.get_by_role("heading", name="Покупка билета")).to_be_visible()
+
+    @allure_test_details(
+        story="Обработка ошибок",
+        title="Страница несуществующего фильма показывает «не найдено»",
+        description="Проверка, что переход по ID несуществующего фильма не приводит к ошибке приложения.",
+        severity=allure.severity_level.NORMAL,
+    )
+    @pytest.mark.xfail(
+        reason="Страница /movies/{id} для несуществующего фильма падает с «Application error» вместо 404",
+        strict=True,
+    )
+    def test_non_existent_movie_page(self, page: Page):
+        page.goto(MovieDetailsPage(page).build_url(f"/movies/{NON_EXISTENT_ID}"), wait_until="domcontentloaded")
+
+        expect(page.get_by_text("Application error")).to_have_count(0)
+        expect(page.get_by_text("404")).to_be_visible()

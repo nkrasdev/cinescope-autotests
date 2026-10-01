@@ -1,4 +1,3 @@
-import logging
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -8,9 +7,7 @@ from tests.clients.api_manager import ApiManager
 from tests.models.request_models import UserCreate
 from tests.models.user_models import User
 from tests.utils.data_generator import UserDataGenerator
-from tests.utils.logging_utils import log_event
-
-LOGGER = logging.getLogger(__name__)
+from tests.utils.resource_cleanup import ResourceRegistry
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,13 +17,23 @@ class CreatedUser:
     request_payload: dict[str, Any] = field(repr=False)
 
 
+def _user_registry(owner: str, cleanup_api_manager: ApiManager) -> ResourceRegistry[str]:
+    return ResourceRegistry(
+        owner=owner,
+        resource="user",
+        delete=lambda user_id: cleanup_api_manager.users_api.delete_user(user_id, expected_status=None),
+    )
+
+
 class AdminUserFactory:
     """Create admin-managed users and clean them up after a test."""
 
     def __init__(self, api_manager: ApiManager, faker: Faker) -> None:
         self._api_manager = api_manager
         self._faker = faker
-        self._created_user_ids: list[str] = []
+        self._registry = _user_registry("admin_user_factory", api_manager)
+        self.mark_deleted = self._registry.mark_deleted
+        self.cleanup = self._registry.cleanup
 
     def create(
         self,
@@ -45,34 +52,8 @@ class AdminUserFactory:
         if not isinstance(response, User):
             raise AssertionError(f"Создание пользователя вернуло {type(response).__name__} вместо User")
 
-        self._created_user_ids.append(response.id)
-        return CreatedUser(
-            user=response,
-            credentials=credentials,
-            request_payload=request_payload,
-        )
-
-    def mark_deleted(self, user_id: str) -> None:
-        """Stop tracking a user that was deleted by the scenario itself."""
-        if user_id in self._created_user_ids:
-            self._created_user_ids.remove(user_id)
-
-    def cleanup(self) -> None:
-        for user_id in reversed(self._created_user_ids):
-            try:
-                self._api_manager.users_api.delete_user(user_id, expected_status=200)
-            except AssertionError:
-                log_event(
-                    LOGGER,
-                    "fixture",
-                    "cleanup_skip",
-                    level=logging.WARNING,
-                    fixture="admin_user_factory",
-                    resource="user",
-                    resource_id=user_id,
-                    reason="already_deleted_or_unavailable",
-                )
-        self._created_user_ids.clear()
+        self._registry.track(response.id)
+        return CreatedUser(user=response, credentials=credentials, request_payload=request_payload)
 
 
 class RegisteredUserFactory:
@@ -85,9 +66,10 @@ class RegisteredUserFactory:
         faker: Faker,
     ) -> None:
         self._registration_api_manager = registration_api_manager
-        self._cleanup_api_manager = cleanup_api_manager
         self._faker = faker
-        self._created_user_ids: list[str] = []
+        self._registry = _user_registry("registered_user_factory", cleanup_api_manager)
+        self.mark_deleted = self._registry.mark_deleted
+        self.cleanup = self._registry.cleanup
 
     def create(self) -> CreatedUser:
         credentials, password_repeat = UserDataGenerator.generate_user_payload(self._faker)
@@ -98,31 +80,5 @@ class RegisteredUserFactory:
         if not isinstance(response, User):
             raise AssertionError(f"Регистрация вернула {type(response).__name__} вместо User")
 
-        self._created_user_ids.append(response.id)
-        return CreatedUser(
-            user=response,
-            credentials=credentials,
-            request_payload=request_payload,
-        )
-
-    def mark_deleted(self, user_id: str) -> None:
-        """Stop tracking a user that was deleted by the scenario itself."""
-        if user_id in self._created_user_ids:
-            self._created_user_ids.remove(user_id)
-
-    def cleanup(self) -> None:
-        for user_id in reversed(self._created_user_ids):
-            try:
-                self._cleanup_api_manager.users_api.delete_user(user_id, expected_status=200)
-            except AssertionError:
-                log_event(
-                    LOGGER,
-                    "fixture",
-                    "cleanup_skip",
-                    level=logging.WARNING,
-                    fixture="registered_user_factory",
-                    resource="user",
-                    resource_id=user_id,
-                    reason="already_deleted_or_unavailable",
-                )
-        self._created_user_ids.clear()
+        self._registry.track(response.id)
+        return CreatedUser(user=response, credentials=credentials, request_payload=request_payload)

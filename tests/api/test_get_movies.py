@@ -1,9 +1,14 @@
 import allure
 import pytest
 
-from tests.models.movie_models import Location, Movie
-from tests.models.response_models import ErrorResponse, MoviesPage
+from tests.models.movie_models import Location
+from tests.models.response_models import MoviesPage
+from tests.utils.assertions import assert_error_response, assert_model
+from tests.utils.data_generator import MovieDataGenerator
 from tests.utils.decorators import allure_test_details
+
+# Newest-first page that is large enough to contain a movie created a moment ago by the test itself.
+NEWEST_MOVIES = {"createdAt": "desc", "pageSize": 20}
 
 
 @allure.epic("Фильмы")
@@ -22,12 +27,12 @@ class TestGetMovies:
         with allure.step(
             "Проверка, что ответ содержит список фильмов и корректные параметры пагинации по умолчанию (page=1, pageSize=10)"
         ):
-            assert isinstance(response, MoviesPage), f"Ожидался объект MoviesPage, но получен {type(response)}"
-            assert isinstance(response.movies, list)
-            for movie in response.movies:
-                assert isinstance(movie, Movie)
-            assert response.page == 1
-            assert response.page_size == 10
+            movies_page = assert_model(response, MoviesPage)
+            assert movies_page.page == 1
+            assert movies_page.page_size == 10
+            assert len(movies_page.movies) == 10, "На стенде больше 10 фильмов — первая страница должна быть полной"
+            assert movies_page.count > 10
+            assert movies_page.page_count == -(-movies_page.count // movies_page.page_size)
 
     @allure_test_details(
         story="Пагинация",
@@ -42,11 +47,16 @@ class TestGetMovies:
             response = api_manager.movies_api.get_movies(params=params)
 
         with allure.step("Проверка, что ответ содержит список фильмов и соответствует заданным параметрам пагинации"):
-            assert isinstance(response, MoviesPage), f"Ожидался объект MoviesPage, но получен {type(response)}"
-            assert isinstance(response.movies, list)
-            assert len(response.movies) <= page_size, f"Количество фильмов не должно превышать {page_size}"
-            assert response.page == 2
-            assert response.page_size == page_size
+            second_page = assert_model(response, MoviesPage)
+            assert len(second_page.movies) == page_size
+            assert second_page.page == 2
+            assert second_page.page_size == page_size
+
+        with allure.step("Проверка, что вторая страница не повторяет первую"):
+            first_page = assert_model(
+                api_manager.movies_api.get_movies(params={"page": 1, "pageSize": page_size}), MoviesPage
+            )
+            assert not {movie.id for movie in first_page.movies} & {movie.id for movie in second_page.movies}
 
     @allure_test_details(
         story="Фильтрация",
@@ -58,9 +68,10 @@ class TestGetMovies:
         params = {"minPrice": 100, "maxPrice": 300}
         with allure.step(f"Отправка GET-запроса с фильтром по цене: {params}"):
             response = api_manager.movies_api.get_movies(params=params)
-        assert isinstance(response, MoviesPage), f"Ожидался объект MoviesPage, но получен {type(response)}"
+        movies_page = assert_model(response, MoviesPage)
         with allure.step("Проверка, что цены всех полученных фильмов находятся в заданном диапазоне"):
-            for movie in response.movies:
+            assert movies_page.movies, "На стенде должны быть фильмы в диапазоне цен 100-300"
+            for movie in movies_page.movies:
                 assert 100 <= movie.price <= 300, (
                     f"Цена фильма {movie.name} ({movie.price}) выходит за диапазон 100-300"
                 )
@@ -71,33 +82,42 @@ class TestGetMovies:
         description="Проверка, что фильтр по `locations` работает корректно.",
         severity=allure.severity_level.NORMAL,
     )
-    def test_get_movies_location_filter(self, admin_api_manager, movie_factory, movie_payload):
-        with allure.step("Подготовка: создание фильма с локацией 'MSK'"):
-            movie_factory.create(movie_payload.model_copy(update={"location": Location.MSK}))
+    @pytest.mark.parametrize("location", list(Location), ids=lambda location: location.value)
+    def test_get_movies_location_filter(self, api_manager, movie_factory, movie_payload, location):
+        allure.dynamic.title(f"Проверка фильтрации фильмов по локации: {location.value}")
+        with allure.step(f"Подготовка: создание опубликованного фильма с локацией '{location.value}'"):
+            created_movie = movie_factory.create(
+                movie_payload.model_copy(update={"location": location, "published": True})
+            )
 
-        params = {"locations": ["MSK"]}
+        params = {"locations": [location.value], **NEWEST_MOVIES}
         with allure.step(f"Отправка GET-запроса с фильтром по локации: {params}"):
-            response = admin_api_manager.movies_api.get_movies(params=params)
-        assert isinstance(response, MoviesPage), f"Ожидался объект MoviesPage, но получен {type(response)}"
-        with allure.step("Проверка, что все полученные фильмы имеют локацию 'MSK'"):
-            assert len(response.movies) > 0, "Должен найтись хотя бы один фильм с локацией MSK"
-            for movie in response.movies:
-                assert movie.location.value == "MSK"
+            movies_page = assert_model(api_manager.movies_api.get_movies(params=params), MoviesPage)
+
+        with allure.step(f"Проверка, что созданный фильм найден и все фильмы имеют локацию '{location.value}'"):
+            assert created_movie.id in {movie.id for movie in movies_page.movies}
+            assert {movie.location for movie in movies_page.movies} == {location}
 
     @allure_test_details(
         story="Фильтрация",
         title="Проверка фильтрации фильмов по жанру",
-        description="Проверка, что фильтр по `genreId` работает корректно.",
+        description="Проверка, что фильтр по `genreId` возвращает только фильмы выбранного жанра.",
         severity=allure.severity_level.NORMAL,
     )
-    def test_get_movies_genre_filter(self, api_manager):
-        params = {"genreId": 1}
+    def test_get_movies_genre_filter(self, api_manager, genre_factory, movie_factory, movie_payload):
+        with allure.step("Подготовка: отдельный жанр с единственным опубликованным фильмом"):
+            genre = genre_factory.create(MovieDataGenerator.generate_genre_name())
+            genre_movie = movie_factory.create(
+                movie_payload.model_copy(update={"genre_id": genre.id, "published": True})
+            )
+
+        params = {"genreId": genre.id}
         with allure.step(f"Отправка GET-запроса с фильтром по жанру: {params}"):
-            response = api_manager.movies_api.get_movies(params=params)
-        assert isinstance(response, MoviesPage), f"Ожидался объект MoviesPage, но получен {type(response)}"
-        with allure.step("Проверка, что все полученные фильмы имеют genreId=1"):
-            for movie in response.movies:
-                assert movie.genre_id == 1
+            movies_page = assert_model(api_manager.movies_api.get_movies(params=params), MoviesPage)
+
+        with allure.step("Проверка, что найден только фильм выбранного жанра"):
+            assert [movie.id for movie in movies_page.movies] == [genre_movie.id]
+            assert movies_page.count == 1
 
     @allure_test_details(
         story="Сортировка",
@@ -109,9 +129,10 @@ class TestGetMovies:
         params = {"createdAt": "desc"}
         with allure.step(f"Отправка GET-запроса с сортировкой по дате: {params}"):
             response = api_manager.movies_api.get_movies(params=params)
-        assert isinstance(response, MoviesPage), f"Ожидался объект MoviesPage, но получен {type(response)}"
+        movies_page = assert_model(response, MoviesPage)
         with allure.step("Проверка, что фильмы отсортированы по дате создания в порядке убывания"):
-            dates = [movie.created_at for movie in response.movies]
+            dates = [movie.created_at for movie in movies_page.movies]
+            assert len(dates) > 1
             assert dates == sorted(dates, reverse=True), "Фильмы не отсортированы по убыванию даты"
 
     @allure_test_details(
@@ -124,9 +145,10 @@ class TestGetMovies:
         params = {"createdAt": "asc"}
         with allure.step(f"Отправка GET-запроса с сортировкой по дате: {params}"):
             response = api_manager.movies_api.get_movies(params=params)
-        assert isinstance(response, MoviesPage), f"Ожидался объект MoviesPage, но получен {type(response)}"
+        movies_page = assert_model(response, MoviesPage)
         with allure.step("Проверка, что фильмы отсортированы по дате создания в порядке возрастания"):
-            dates = [movie.created_at for movie in response.movies]
+            dates = [movie.created_at for movie in movies_page.movies]
+            assert len(dates) > 1
             assert dates == sorted(dates), "Фильмы не отсортированы по возрастанию даты"
 
     @allure_test_details(
@@ -138,10 +160,10 @@ class TestGetMovies:
     def test_get_movies_published_default(self, api_manager):
         with allure.step("Отправка GET-запроса без параметра 'published'"):
             response = api_manager.movies_api.get_movies()
-        assert isinstance(response, MoviesPage), f"Ожидался объект MoviesPage, но получен {type(response)}"
+        movies_page = assert_model(response, MoviesPage)
         with allure.step("Проверка, что все полученные фильмы имеют статус 'published: true'"):
-            for movie in response.movies:
-                assert movie.published
+            assert movies_page.movies
+            assert all(movie.published for movie in movies_page.movies)
 
     @allure_test_details(
         story="Фильтрация",
@@ -149,14 +171,15 @@ class TestGetMovies:
         description="Проверка, что при запросе с флагом 'published=false' в ответе приходят только неопубликованные фильмы.",
         severity=allure.severity_level.NORMAL,
     )
-    @pytest.mark.xfail(reason="API bug: returns published movies when unpublished are requested", strict=True)
-    def test_get_movies_unpublished(self, admin_api_manager):
+    def test_get_movies_unpublished(self, admin_api_manager, created_movie_unpublished):
+        # requests would serialize a Python bool as "False", which the API does not recognise as a boolean.
+        params = {"published": "false", **NEWEST_MOVIES}
         with allure.step("Запрос списка неопубликованных фильмов"):
-            response = admin_api_manager.movies_api.get_movies(params={"published": False})
-        assert isinstance(response, MoviesPage), f"Ожидался объект MoviesPage, но получен {type(response)}"
-        with allure.step("Проверка, что все полученные фильмы имеют статус 'published: false'"):
-            for movie in response.movies:
-                assert not movie.published
+            movies_page = assert_model(admin_api_manager.movies_api.get_movies(params=params), MoviesPage)
+
+        with allure.step("Проверка, что созданный фильм найден и все фильмы имеют статус 'published: false'"):
+            assert created_movie_unpublished.id in {movie.id for movie in movies_page.movies}
+            assert not any(movie.published for movie in movies_page.movies)
 
     @allure_test_details(
         story="Невалидные параметры запроса",
@@ -170,9 +193,7 @@ class TestGetMovies:
         with allure.step(f"Отправка GET-запроса с невалидным размером страницы: {params}"):
             response = api_manager.movies_api.get_movies(params=params, expected_status=400)
         with allure.step("Проверка, что ответ содержит ошибку 400 и упоминание 'pageSize'"):
-            assert isinstance(response, ErrorResponse), f"Ожидался объект ErrorResponse, но получен {type(response)}"
-            assert response.status_code == 400
-            assert "pageSize" in response.message_text
+            assert "pageSize" in assert_error_response(response, 400).message_text
 
     @allure_test_details(
         story="Невалидные параметры запроса",
@@ -184,10 +205,7 @@ class TestGetMovies:
         params = {"locations": ["NY"]}
         with allure.step(f"Отправка GET-запроса с невалидной локацией: {params}"):
             response = api_manager.movies_api.get_movies(params=params, expected_status=400)
-        with allure.step("Проверка, что ответ содержит ошибку 400 и упоминание 'locations'"):
-            assert isinstance(response, ErrorResponse), f"Ожидался объект ErrorResponse, но получен {type(response)}"
-            assert response.status_code == 400
-            assert response.message == "Некорректные данные"
+        assert_error_response(response, 400)
 
     @allure_test_details(
         story="Невалидные параметры запроса",
@@ -199,10 +217,7 @@ class TestGetMovies:
         params = {"createdAt": "random"}
         with allure.step(f"Отправка GET-запроса с невалидным значением сортировки: {params}"):
             response = api_manager.movies_api.get_movies(params=params, expected_status=400)
-        with allure.step("Проверка, что ответ содержит ошибку 400 и корректное сообщение"):
-            assert isinstance(response, ErrorResponse), f"Ожидался объект ErrorResponse, но получен {type(response)}"
-            assert response.status_code == 400
-            assert response.message == "Некорректные данные"
+        assert_error_response(response, 400)
 
     @allure_test_details(
         story="Невалидные параметры запроса",
@@ -215,6 +230,4 @@ class TestGetMovies:
         with allure.step(f"Отправка GET-запроса с невалидным ID жанра: {params}"):
             response = api_manager.movies_api.get_movies(params=params, expected_status=400)
         with allure.step("Проверка, что ответ содержит ошибку 400 и упоминание 'genreId'"):
-            assert isinstance(response, ErrorResponse), f"Ожидался объект ErrorResponse, но получен {type(response)}"
-            assert response.status_code == 400
-            assert "genreId" in response.message_text
+            assert "genreId" in assert_error_response(response, 400).message_text

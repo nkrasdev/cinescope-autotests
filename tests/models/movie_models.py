@@ -17,11 +17,12 @@ class Genre(ApiModel):
 
 
 class Review(ApiModel):
-    user_id: str | None = Field(None, alias="userId")
-    rating: int | None = None
-    text: str | None = None
+    user_id: str = Field(alias="userId")
+    rating: int
+    text: str
+    created_at: datetime = Field(alias="createdAt")
+    # PUT /reviews returns the stored row (with `hidden`), the other endpoints embed the author instead.
     hidden: bool | None = None
-    created_at: datetime | None = Field(None, alias="createdAt")
     user: UserInReview | None = None
 
 

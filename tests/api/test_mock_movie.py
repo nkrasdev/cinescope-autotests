@@ -6,7 +6,7 @@ from tests.clients.api_manager import ApiManager
 from tests.constants.endpoints import NON_EXISTENT_ID
 from tests.models.movie_models import Genre, Movie
 from tests.models.request_models import MovieCreate
-from tests.models.response_models import ErrorResponse
+from tests.utils.assertions import assert_error_response
 from tests.utils.decorators import allure_test_details
 
 
@@ -63,8 +63,4 @@ class TestMockingExamples:
                 )
 
             with allure.step("5. Проверка, что API вернуло ошибку 404 Not Found"):
-                assert isinstance(delete_response, ErrorResponse), (
-                    f"Ожидался объект ErrorResponse, но получен {type(delete_response)}"
-                )
-                assert delete_response.status_code == 404
-                assert delete_response.message == "Фильм не найден"
+                assert_error_response(delete_response, 404)

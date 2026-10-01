@@ -2,6 +2,9 @@
 	test-cov test-cov-ui lint format format-check type-check security check-all \
 	pre-commit-install pre-commit-run unit-tests ci-local
 
+# Playwright traces and screenshots of failed UI tests, uploaded by CI from test-results/.
+UI_ARTIFACTS = --tracing retain-on-failure --screenshot only-on-failure --output test-results
+
 install:
 	uv sync --dev
 
@@ -12,7 +15,7 @@ test-api:
 	uv run pytest tests/api -m "not ui" -n 4 --dist loadgroup
 
 test-ui:
-	uv run pytest tests/ui -m "ui" -n 2 --dist loadgroup
+	uv run pytest tests/ui -m "ui" -n 2 --dist loadgroup $(UI_ARTIFACTS)
 
 test-all:
 	uv run pytest -n 4 --dist loadgroup
@@ -27,7 +30,7 @@ test-cov:
 	uv run pytest tests/api -m "not ui" -n 4 --dist loadgroup --cov=tests --cov-report=term-missing --cov-report=html
 
 test-cov-ui:
-	uv run pytest tests/ui -m "ui" -n 2 --dist loadgroup --cov=tests --cov-report=term-missing --cov-report=html
+	uv run pytest tests/ui -m "ui" -n 2 --dist loadgroup $(UI_ARTIFACTS) --cov=tests --cov-report=term-missing --cov-report=html
 
 lint:
 	uv run ruff check .
@@ -54,8 +57,6 @@ pre-commit-run:
 	uv run pre-commit run --all-files
 
 unit-tests:
-	uv run pytest -n auto --dist loadgroup \
-		tests/request tests/clients tests/models tests/utils tests/constants/test_payment_data_and_ui_data.py \
-		tests/ui/test_auth_fallback.py tests/ui/test_base_page_utils.py tests/ui/test_payment_url_matching.py
+	uv run pytest -m unit
 
 ci-local: check-all unit-tests

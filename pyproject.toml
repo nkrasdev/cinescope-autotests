@@ -67,10 +67,10 @@ addopts = [
 	"--clean-alluredir",
 ]
 markers = [
-	"ui: marks tests as ui tests (deselect with '-m \"not ui\"')",
+	"ui: browser tests against the deployed frontend (deselect with '-m \"not ui\"')",
+	"api: HTTP tests against the deployed backend; added automatically to tests/api",
+	"unit: offline tests of the framework itself; added automatically to everything else",
 	"smoke: marks tests as smoke tests",
-	"integration: marks tests as integration tests",
-	"slow: marks tests as slow running tests",
 	"xdist_group(name): keep tests that share mutable external state on one worker",
 ]
 log_cli = true

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from uuid import uuid4
 
-from tests.utils.logging_utils import LegacyMessageFilter, build_log_message, format_context, log_event
+from tests.utils.logging_utils import build_log_message, format_context, log_event
 
 
 def test_format_context_sorts_keys_and_skips_none() -> None:
@@ -53,40 +53,3 @@ def test_log_event_writes_structured_message(caplog) -> None:
 
     assert caplog.records
     assert caplog.records[-1].message == '[FIXTURE][CLEANUP] fixture="created_movie" movie_id=42'
-
-
-def test_legacy_message_filter_prefixes_non_structured_logs(caplog) -> None:
-    logger = logging.getLogger("tests.legacy")
-    logger.addFilter(LegacyMessageFilter())
-
-    with caplog.at_level(logging.INFO):
-        logger.info("Старое сообщение без шаблона")
-
-    assert caplog.records[-1].message == '[LEGACY][MESSAGE] text="Старое сообщение без шаблона"'
-
-
-def test_legacy_message_filter_keeps_structured_logs_unchanged(caplog) -> None:
-    logger = logging.getLogger("tests.structured")
-    logger.addFilter(LegacyMessageFilter())
-
-    with caplog.at_level(logging.INFO):
-        logger.info('[TEST][START] nodeid="tests/api/test_auth.py::test_login"')
-
-    assert caplog.records[-1].message == '[TEST][START] nodeid="tests/api/test_auth.py::test_login"'
-
-
-def test_legacy_message_filter_does_not_rewrite_external_record() -> None:
-    record = logging.LogRecord(
-        name="urllib3.connectionpool",
-        level=logging.INFO,
-        pathname="/usr/lib/python3.13/site-packages/urllib3/connectionpool.py",
-        lineno=100,
-        msg="external message",
-        args=(),
-        exc_info=None,
-    )
-
-    processed = LegacyMessageFilter().filter(record)
-
-    assert processed is True
-    assert record.msg == "external message"

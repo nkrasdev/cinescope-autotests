@@ -1,7 +1,7 @@
 import logging
 import re
 import secrets
-from typing import Any, Protocol
+from typing import Protocol
 from uuid import uuid4
 
 from faker import Faker
@@ -19,13 +19,21 @@ class NameProvider(Protocol):
     def name(self) -> str: ...
 
 
+def unique_suffix(length: int = 8) -> str:
+    """Short random marker: names are unique per stand, so Faker alone collides between runs."""
+    return uuid4().hex[:length]
+
+
 class MovieDataGenerator:
     LOCATIONS = (Location.MSK, Location.SPB)
-    DEFAULT_GENRE_ID = 1
 
     @staticmethod
     def generate_random_title(faker: Faker) -> str:
-        return f"{faker.catch_phrase()} {faker.color_name()}"
+        return f"{faker.catch_phrase()} {unique_suffix()}"
+
+    @staticmethod
+    def generate_genre_name() -> str:
+        return f"Autotest genre {unique_suffix(12)}"
 
     @staticmethod
     def generate_random_description(faker: Faker, max_nb_chars: int = 50) -> str:
@@ -49,7 +57,7 @@ class MovieDataGenerator:
     def generate_valid_movie_payload(
         faker: Faker,
         *,
-        genre_id: int = DEFAULT_GENRE_ID,
+        genre_id: int,
     ) -> MovieCreate:
         movie_payload = MovieCreate.model_validate(
             {
@@ -72,20 +80,6 @@ class MovieDataGenerator:
         )
         return movie_payload
 
-    @staticmethod
-    def generate_movie_payload_missing_field(faker: Faker, field: str) -> dict[str, Any]:
-        movie_payload = MovieDataGenerator.generate_valid_movie_payload(faker).model_dump(by_alias=True)
-        movie_payload.pop(field, None)
-        return movie_payload
-
-    @staticmethod
-    def generate_movie_payload_with_invalid_field(
-        faker: Faker, field: str, value: Any, *, by_alias: bool = True
-    ) -> dict[str, Any]:
-        movie_payload = MovieDataGenerator.generate_valid_movie_payload(faker).model_dump(by_alias=by_alias)
-        movie_payload[field] = value
-        return movie_payload
-
 
 class UserDataGenerator:
     @staticmethod
@@ -101,7 +95,7 @@ class UserDataGenerator:
 
     @staticmethod
     def generate_random_email() -> str:
-        return f"autotest-{uuid4().hex[:12]}@gmail.com"
+        return f"autotest-{unique_suffix(12)}@gmail.com"
 
     @staticmethod
     def generate_random_name(faker: NameProvider) -> str:

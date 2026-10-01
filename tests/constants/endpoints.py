@@ -18,6 +18,7 @@ REFRESH_ENDPOINT = "/refresh-tokens"
 CONFIRM_ENDPOINT = "/confirm"
 
 USERS_ENDPOINT = "/user"
+CURRENT_USER_ENDPOINT = "/user/me"
 USER_BY_ID_ENDPOINT = "/user/{user_id}"
 USER_BY_ID_OR_EMAIL_ENDPOINT = "/user/{id_or_email}"
 

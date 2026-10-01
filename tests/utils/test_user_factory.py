@@ -33,7 +33,7 @@ def test_admin_user_factory_creates_and_cleans_up_user() -> None:
     assert create_payload["verified"] is True
     assert create_payload["banned"] is False
     assert create_payload["roles"] == ["USER"]
-    manager_mock.users_api.delete_user.assert_called_once_with(created_user.id, expected_status=200)
+    manager_mock.users_api.delete_user.assert_called_once_with(created_user.id, expected_status=None)
 
 
 def test_registered_user_factory_registers_and_cleans_up_user() -> None:
@@ -63,4 +63,4 @@ def test_registered_user_factory_registers_and_cleans_up_user() -> None:
     assert factory_result.user is registered_user
     registration_payload = registration_manager.auth_api.register.call_args.args[0]
     assert registration_payload["passwordRepeat"] == factory_result.credentials.password
-    cleanup_manager.users_api.delete_user.assert_called_once_with(registered_user.id, expected_status=200)
+    cleanup_manager.users_api.delete_user.assert_called_once_with(registered_user.id, expected_status=None)

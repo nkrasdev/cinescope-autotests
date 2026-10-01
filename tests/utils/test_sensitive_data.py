@@ -1,6 +1,8 @@
 from urllib.parse import parse_qsl, urlsplit
 
-from tests.utils.sensitive_data import sanitize_body, sanitize_url
+import pytest
+
+from tests.utils.sensitive_data import redact_header_value, sanitize_body, sanitize_url
 
 
 def test_sanitize_body_redacts_json_sensitive_fields() -> None:
@@ -42,11 +44,22 @@ def test_sanitize_body_leaves_plain_text_unchanged() -> None:
     assert sanitize_body(body) == body
 
 
-def test_sanitize_url_can_redact_sensitive_path() -> None:
-    url = "https://example.test/confirm/raw-token?email=user@example.com&page=1"
-
-    sanitized_url = sanitize_url(url, redact_path=True)
+def test_sanitize_url_redacts_token_query_parameter() -> None:
+    sanitized_url = sanitize_url("https://example.test/confirm?token=raw-token&page=1")
 
     assert "raw-token" not in sanitized_url
-    assert "user@example.com" not in sanitized_url
     assert "page=1" in sanitized_url
+
+
+@pytest.mark.parametrize(
+    ("header", "value", "expected"),
+    [
+        ("Authorization", "Bearer raw-access-token", "Bearer <redacted>"),
+        ("Cookie", "refresh_token=raw-refresh-token", "<redacted>"),
+        ("Set-Cookie", "refresh_token=raw-refresh-token; HttpOnly", "<redacted>"),
+        ("X-Api-Key", "raw-key", "<redacted>"),
+        ("Content-Type", "application/json", "application/json"),
+    ],
+)
+def test_redact_header_value_hides_credentials(header: str, value: str, expected: str) -> None:
+    assert redact_header_value(header, value) == expected

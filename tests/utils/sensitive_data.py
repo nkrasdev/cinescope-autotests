@@ -24,6 +24,19 @@ _SENSITIVE_KEY_FRAGMENTS = frozenset(
 )
 
 
+_SENSITIVE_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization", "set-cookie"})
+
+
+def redact_header_value(header: str, value: str) -> str:
+    """Hide credentials carried by HTTP headers, keeping the auth scheme visible."""
+    normalized_header = header.casefold()
+    if normalized_header not in _SENSITIVE_HEADERS and not is_sensitive_key(header):
+        return value
+    if normalized_header == "authorization" and " " in value:
+        return f"{value.split(' ', maxsplit=1)[0]} {REDACTED_VALUE}"
+    return REDACTED_VALUE
+
+
 def _normalize_key(key: str) -> str:
     return re.sub(r"[^a-z0-9]", "", key.casefold())
 
@@ -69,13 +82,12 @@ def sanitize_body(body: str) -> str:
     return urlencode(redacted_fields, doseq=True)
 
 
-def sanitize_url(url: str, *, redact_path: bool = False) -> str:
-    """Redact sensitive query values and, optionally, the entire URL path."""
+def sanitize_url(url: str) -> str:
+    """Redact sensitive query values, leaving the rest of the URL readable."""
     parsed_url = urlsplit(url)
-    safe_path = "/<redacted>" if redact_path and parsed_url.path else parsed_url.path
     query_fields = parse_qsl(parsed_url.query, keep_blank_values=True)
     safe_query = urlencode(
         [(key, REDACTED_VALUE if is_sensitive_key(key) else value) for key, value in query_fields],
         doseq=True,
     )
-    return urlunsplit((parsed_url.scheme, parsed_url.netloc, safe_path, safe_query, parsed_url.fragment))
+    return urlunsplit((parsed_url.scheme, parsed_url.netloc, parsed_url.path, safe_query, parsed_url.fragment))

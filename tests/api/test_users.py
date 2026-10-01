@@ -1,18 +1,14 @@
 import allure
 import pytest
 
-from tests.models.response_models import ErrorResponse, UsersPage
+from tests.constants.endpoints import CURRENT_USER_ENDPOINT
+from tests.models.response_models import UsersPage
 from tests.models.user_models import UpdatedUser, User
+from tests.utils.assertions import assert_error_response, assert_model
 from tests.utils.data_generator import UserDataGenerator
 from tests.utils.decorators import allure_test_details
 
 NON_EXISTENT_USER_ID = "00000000-0000-0000-0000-000000000000"
-
-
-def _assert_error_response(response: object, expected_status: int) -> ErrorResponse:
-    assert isinstance(response, ErrorResponse), f"Ожидался ErrorResponse, получен {type(response).__name__}"
-    assert response.status_code == expected_status
-    return response
 
 
 @allure.epic("Пользователи")
@@ -29,6 +25,10 @@ class TestUsers:
             created_user = admin_user_factory.create()
 
         assert created_user.user.email == created_user.credentials.email
+        assert created_user.user.full_name == created_user.credentials.full_name
+        assert created_user.user.roles == ["USER"]
+        assert created_user.user.verified
+        assert not created_user.user.banned
 
     @allure_test_details(
         story="Получение пользователя",
@@ -45,9 +45,7 @@ class TestUsers:
                 expected_status=200,
             )
 
-        assert isinstance(fetched_user, User), f"Ожидался User, получен {type(fetched_user).__name__}"
-        assert fetched_user.id == created_user.user.id
-        assert fetched_user.email == created_user.credentials.email
+        assert assert_model(fetched_user, User) == created_user.user
 
     @allure_test_details(
         story="Список пользователей",
@@ -59,9 +57,11 @@ class TestUsers:
         with allure.step("Запросить список пользователей"):
             response = admin_api_manager.users_api.get_users(expected_status=200)
 
-        assert isinstance(response, UsersPage), f"Ожидался UsersPage, получен {type(response).__name__}"
-        assert isinstance(response.users, list)
-        assert response.count >= len(response.users)
+        users_page = assert_model(response, UsersPage)
+        assert users_page.page == 1
+        assert users_page.page_size == 10
+        assert len(users_page.users) == 10, "На стенде больше 10 пользователей — первая страница должна быть полной"
+        assert users_page.count > 10
 
     @allure_test_details(
         story="Удаление пользователя",
@@ -69,20 +69,17 @@ class TestUsers:
         description="Авторизованный пользователь может удалить только свою учётную запись.",
         severity=allure.severity_level.NORMAL,
     )
-    def test_user_can_delete_self(self, api_manager, registered_user_factory):
-        registered_user = registered_user_factory.create()
-
-        with allure.step("Авторизовать пользователя"):
-            api_manager.auth_api.login(
-                email=registered_user.credentials.email,
-                password=registered_user.credentials.password,
-            )
+    def test_user_can_delete_self(self, logged_in_user, admin_api_manager, registered_user_factory):
+        api_manager, user_id = logged_in_user
 
         with allure.step("Удалить собственную учётную запись"):
-            deleted_user = api_manager.users_api.delete_user(registered_user.user.id, expected_status=200)
-        registered_user_factory.mark_deleted(registered_user.user.id)
-        if deleted_user is not None:
-            assert isinstance(deleted_user, User)
+            deleted_user = api_manager.users_api.delete_user(user_id, expected_status=200)
+            registered_user_factory.mark_deleted(user_id)
+        assert assert_model(deleted_user, User).id == user_id
+
+        with allure.step("Проверить, что учётная запись удалена"):
+            response = admin_api_manager.users_api.delete_user(user_id, expected_status=404)
+        assert_error_response(response, 404)
 
     @allure_test_details(
         story="Редактирование пользователя",
@@ -101,8 +98,11 @@ class TestUsers:
                 expected_status=200,
             )
 
-        assert isinstance(updated_user, UpdatedUser), f"Ожидался UpdatedUser, получен {type(updated_user).__name__}"
-        assert updated_user.banned
+        assert assert_model(updated_user, UpdatedUser).banned
+
+        with allure.step("Проверить, что блокировка сохранилась"):
+            fetched_user = admin_api_manager.users_api.get_user(created_user.user.id, expected_status=200)
+        assert assert_model(fetched_user, User).banned
 
     @allure_test_details(
         story="Список пользователей",
@@ -110,14 +110,18 @@ class TestUsers:
         description="Параметр roles ограничивает выдачу пользователями с выбранной ролью.",
         severity=allure.severity_level.MINOR,
     )
-    def test_get_users_filter_by_role(self, admin_api_manager):
-        query_params = {"roles": ["USER"]}
+    @pytest.mark.parametrize("role", ["USER", "ADMIN"])
+    def test_get_users_filter_by_role(self, admin_api_manager, role):
+        allure.dynamic.title(f"Фильтрация пользователей по роли {role}")
+        # A single value must use the bracket syntax: plain `roles=USER` is rejected as "not an array".
+        query_params = {"roles[]": role}
         with allure.step(f"Запросить пользователей с фильтром: {query_params}"):
             response = admin_api_manager.users_api.get_users(params=query_params, expected_status=200)
 
-        assert isinstance(response, UsersPage), f"Ожидался UsersPage, получен {type(response).__name__}"
-        for user in response.users:
-            assert "USER" in user.roles, f"У пользователя {user.id} отсутствует роль USER"
+        users_page = assert_model(response, UsersPage)
+        assert users_page.users
+        for user in users_page.users:
+            assert role in user.roles, f"У пользователя {user.id} отсутствует роль {role}"
 
     @allure_test_details(
         story="Список пользователей",
@@ -131,10 +135,10 @@ class TestUsers:
         with allure.step(f"Запросить страницу пользователей: {query_params}"):
             response = admin_api_manager.users_api.get_users(params=query_params, expected_status=200)
 
-        assert isinstance(response, UsersPage), f"Ожидался UsersPage, получен {type(response).__name__}"
-        assert len(response.users) <= page_size
-        assert response.page == 1
-        assert response.page_size == page_size
+        users_page = assert_model(response, UsersPage)
+        assert len(users_page.users) == page_size
+        assert users_page.page == 1
+        assert users_page.page_size == page_size
 
 
 @allure.epic("Пользователи")
@@ -146,26 +150,16 @@ class TestUserErrors:
         description="Пользователь с ролью USER получает 403 при удалении другого пользователя.",
         severity=allure.severity_level.CRITICAL,
     )
-    def test_user_cannot_delete_other_user(
-        self,
-        api_manager,
-        admin_user_factory,
-        registered_user_factory,
-    ):
+    def test_user_cannot_delete_other_user(self, logged_in_user, admin_user_factory):
+        api_manager, _ = logged_in_user
         target_user = admin_user_factory.create()
-        actor_user = registered_user_factory.create()
-
-        api_manager.auth_api.login(
-            email=actor_user.credentials.email,
-            password=actor_user.credentials.password,
-        )
 
         with allure.step("Попытаться удалить другого пользователя"):
             response = api_manager.users_api.delete_user(
                 target_user.user.id,
                 expected_status=403,
             )
-        _assert_error_response(response, 403)
+        assert_error_response(response, 403)
 
     @allure_test_details(
         story="Удаление пользователя",
@@ -178,7 +172,7 @@ class TestUserErrors:
             NON_EXISTENT_USER_ID,
             expected_status=404,
         )
-        _assert_error_response(response, 404)
+        assert_error_response(response, 404)
 
     @allure_test_details(
         story="Получение пользователя",
@@ -186,15 +180,36 @@ class TestUserErrors:
         description="Пользователь с ролью USER получает 403 при запросе данных через административный endpoint.",
         severity=allure.severity_level.NORMAL,
     )
-    def test_get_user_forbidden(self, api_manager, registered_user_factory):
-        registered_user = registered_user_factory.create()
-        api_manager.auth_api.login(
-            email=registered_user.credentials.email,
-            password=registered_user.credentials.password,
-        )
+    def test_get_user_forbidden(self, logged_in_user):
+        api_manager, user_id = logged_in_user
 
-        response = api_manager.users_api.get_user(registered_user.user.id, expected_status=403)
-        _assert_error_response(response, 403)
+        response = api_manager.users_api.get_user(user_id, expected_status=403)
+        assert_error_response(response, 403)
+
+    @allure_test_details(
+        story="Список пользователей",
+        title="Пользователь не может получить список пользователей",
+        description="Пользователь с ролью USER получает 403 при запросе GET /user.",
+        severity=allure.severity_level.CRITICAL,
+    )
+    def test_get_users_forbidden_for_user(self, logged_in_user):
+        api_manager, _ = logged_in_user
+
+        response = api_manager.users_api.get_users(expected_status=403)
+        assert_error_response(response, 403)
+
+    @allure_test_details(
+        story="Получение пользователя",
+        title="API не раскрывает хэш пароля пользователя",
+        description="Ответ GET /user/me не должен содержать поле password.",
+        severity=allure.severity_level.CRITICAL,
+    )
+    @pytest.mark.xfail(reason="GET /user/me и GET /user возвращают хэш пароля в поле password", strict=True)
+    def test_current_user_response_does_not_expose_password(self, logged_in_user):
+        api_manager, _ = logged_in_user
+
+        response = api_manager.users_api.get(CURRENT_USER_ENDPOINT, expected_status=200)
+        assert "password" not in response.json()
 
     @allure_test_details(
         story="Получение пользователя",
@@ -211,7 +226,7 @@ class TestUserErrors:
             NON_EXISTENT_USER_ID,
             expected_status=404,
         )
-        _assert_error_response(response, 404)
+        assert_error_response(response, 404)
 
     @allure_test_details(
         story="Создание пользователя",
@@ -228,7 +243,7 @@ class TestUserErrors:
             user_data=request_payload,
             expected_status=401,
         )
-        _assert_error_response(response, 401)
+        assert_error_response(response, 401)
 
     @allure_test_details(
         story="Создание пользователя",
@@ -243,7 +258,7 @@ class TestUserErrors:
             user_data=created_user.request_payload,
             expected_status=409,
         )
-        _assert_error_response(response, 409)
+        assert_error_response(response, 409)
 
     @allure_test_details(
         story="Редактирование пользователя",
@@ -260,7 +275,7 @@ class TestUserErrors:
             user_data=invalid_update,
             expected_status=400,
         )
-        _assert_error_response(response, 400)
+        assert_error_response(response, 400)
 
     @allure_test_details(
         story="Редактирование пользователя",
@@ -268,14 +283,10 @@ class TestUserErrors:
         description="PATCH /user/{id} должен возвращать 404 для неизвестного идентификатора.",
         severity=allure.severity_level.NORMAL,
     )
-    @pytest.mark.xfail(
-        reason="API возвращает 400 вместо 404 для несуществующего пользователя при PATCH",
-        strict=True,
-    )
     def test_edit_non_existent_user(self, admin_api_manager):
         response = admin_api_manager.users_api.edit_user(
             user_id=NON_EXISTENT_USER_ID,
             user_data={"roles": ["USER"], "verified": True, "banned": False},
             expected_status=404,
         )
-        _assert_error_response(response, 404)
+        assert_error_response(response, 404)

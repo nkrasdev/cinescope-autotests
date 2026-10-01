@@ -4,6 +4,7 @@ from enum import Enum
 from pydantic import Field
 
 from tests.models.base import ApiModel
+from tests.models.response_models import ErrorResponse
 
 
 class PaymentStatus(str, Enum):
@@ -14,6 +15,12 @@ class PaymentStatus(str, Enum):
 
 class PaymentResult(ApiModel):
     status: PaymentStatus
+
+
+class PaymentError(ErrorResponse):
+    """Rejected payment: the service nests the payment status into the error body."""
+
+    payment_status: PaymentStatus | None = None
 
 
 class PaymentResponse(ApiModel):

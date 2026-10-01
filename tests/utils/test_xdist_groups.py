@@ -8,6 +8,6 @@ def test_identity_and_catalog_mutations_have_distinct_groups() -> None:
     assert xdist_group_for_module("test_reviews") == "catalog_mutations"
 
 
-def test_read_only_modules_are_not_serialized() -> None:
+def test_modules_with_isolated_data_are_not_serialized() -> None:
     assert xdist_group_for_module("test_get_movies") is None
     assert xdist_group_for_module("test_get_movie_by_id") is None

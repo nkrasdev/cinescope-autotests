@@ -46,7 +46,7 @@ def test_movie_factory_cleans_up_created_movie() -> None:
     factory.cleanup()
 
     assert created_movie.id == 42
-    manager.movies_api.delete_movie.assert_called_once_with(42, expected_status=200)
+    manager.movies_api.delete_movie.assert_called_once_with(42, expected_status=None)
 
 
 def test_genre_factory_does_not_delete_resource_twice() -> None:

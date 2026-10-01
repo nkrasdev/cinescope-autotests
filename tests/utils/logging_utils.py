@@ -3,23 +3,9 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
 from tests.utils.sensitive_data import REDACTED_VALUE, is_sensitive_key, redact_data
-
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _is_project_record(record: logging.LogRecord) -> bool:
-    pathname = getattr(record, "pathname", "")
-    if pathname:
-        try:
-            return Path(pathname).resolve().is_relative_to(_PROJECT_ROOT)
-        except OSError:
-            return False
-
-    return record.name.startswith("tests")
 
 
 def _serialize_value(key: str, value: Any) -> str:
@@ -71,19 +57,3 @@ def log_event(
     **context: Any,
 ) -> None:
     logger.log(level, build_log_message(domain, action, **context))
-
-
-def standardize_legacy_message(message: str) -> str:
-    if message.startswith("["):
-        return message
-    return build_log_message("legacy", "message", text=message)
-
-
-class LegacyMessageFilter(logging.Filter):
-    """Converts free-form logs to the standardized [DOMAIN][ACTION] format."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if _is_project_record(record):
-            record.msg = standardize_legacy_message(record.getMessage())
-            record.args = ()
-        return True

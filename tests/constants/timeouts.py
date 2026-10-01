@@ -1,8 +1,5 @@
-from enum import Enum
+"""Playwright timeouts in milliseconds."""
 
-
-class Timeout(Enum):
-    ONE_SECOND = 1000
-    FIVE_SECONDS = 5000
-    TEN_SECONDS = 10000
-    DEFAULT_TIMEOUT = 10000
+# The DEV stand renders pages on the server and can take several seconds under parallel load.
+EXPECT_TIMEOUT_MS = 10_000
+HYDRATION_TIMEOUT_MS = 15_000

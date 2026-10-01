@@ -1,39 +1,56 @@
-from playwright.sync_api import Locator, Page, expect
+import re
 
-from tests.constants.timeouts import Timeout
+from playwright.sync_api import Locator, Page, Response, expect
+
 from tests.ui.pages.base_page import BasePage
+from tests.ui.pages.movie_cards import MovieCards
+
+
+def _is_movie_list_refresh(response: Response) -> bool:
+    """The catalogue is rendered on the server: every filter change re-requests it as an RSC payload."""
+    return "/movies?" in response.url and "_rsc=" in response.url
 
 
 class MoviesPage(BasePage):
+    path = "/movies"
+    hydration_marker = "[role='combobox']"
+
+    ALL_OPTION = "Все"
+    SORT_NEWEST = "Новые"
+    SORT_OLDEST = "Старые"
+
     def __init__(self, page: Page):
         super().__init__(page)
-        self.location_filter: Locator = page.get_by_role("combobox").nth(0)
-        self.genre_filter: Locator = page.get_by_role("combobox").nth(1)
-        self.sort_by_created_at: Locator = page.get_by_role("combobox").nth(2)
-        self.pagination: Locator = page.locator("nav[role='navigation']")
-        self.movie_cards: Locator = page.locator(".rounded-xl.border.bg-card")
+        comboboxes = page.get_by_role("combobox")
+        self.location_filter: Locator = comboboxes.filter(has=self.by_qa("movies_filter_location_select"))
+        self.sort_select: Locator = comboboxes.filter(has=self.by_qa("movies_filter_created_at_select"))
+        # The genre filter is the only combobox the frontend left without a test id.
+        self.genre_filter: Locator = page.locator("[role='combobox']:not(:has([data-qa-id]))")
+        self.movies = MovieCards(page)
+        self.pagination: Locator = page.get_by_role("navigation", name="pagination")
+        # Pagination arrows are named by aria-label; their visible text is «Вперёд» / «Назад».
+        self.next_page_link: Locator = self.pagination.get_by_role("link", name="Go to next page")
+        self.previous_page_link: Locator = self.pagination.get_by_role("link", name="Go to previous page")
+        self.current_page_link: Locator = self.pagination.locator("a[aria-current='page']")
 
-    def open(self):
-        super().open("/movies")
+    def _choose(self, combobox: Locator, option: str) -> None:
+        combobox.click()
+        with self.page.expect_response(_is_movie_list_refresh):
+            self.page.get_by_role("option", name=option, exact=True).click()
+        expect(combobox).to_have_text(option)
 
-    def check_filters_are_visible(self):
-        expect(self.location_filter).to_be_visible()
-        expect(self.genre_filter).to_be_visible()
+    def filter_by_location(self, location: str) -> None:
+        self._choose(self.location_filter, location)
 
-    def check_sorting_is_visible(self):
-        expect(self.sort_by_created_at).to_be_visible()
+    def filter_by_genre(self, genre_name: str) -> None:
+        self._choose(self.genre_filter, genre_name)
 
-    def check_pagination_is_visible(self):
-        expect(self.pagination).to_be_visible()
+    def sort_by(self, option: str) -> None:
+        self._choose(self.sort_select, option)
 
-    def get_movie_cards(self) -> list[Locator]:
-        expect(self.movie_cards.first).to_be_visible(timeout=Timeout.DEFAULT_TIMEOUT.value)
-        return self.movie_cards.all()
+    def go_to_next_page(self) -> None:
+        with self.page.expect_response(_is_movie_list_refresh):
+            self.next_page_link.click()
 
-    def click_movie_card(self, card_index: int = 0):
-        self.movie_cards.nth(card_index).get_by_role("link", name="Подробнее").click()
-
-    def get_first_movie_details(self) -> dict:
-        first_card = self.movie_cards.first
-        expect(first_card).to_be_visible(timeout=Timeout.DEFAULT_TIMEOUT.value)
-        return self.extract_movie_card_details(first_card)
+    def expect_query_parameter(self, name: str, value: str) -> None:
+        expect(self.page).to_have_url(re.compile(rf"[?&]{re.escape(name)}={re.escape(value)}(&|$)"))
