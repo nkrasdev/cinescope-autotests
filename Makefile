@@ -1,6 +1,6 @@
 .PHONY: install install-playwright test-api test-ui test-all test-smoke test-parallel \
 	test-cov test-cov-ui lint format format-check type-check security check-all \
-	pre-commit-install pre-commit-run unit-tests ci-local
+	pre-commit-install pre-commit-run unit-tests check-fixtures ci-local
 
 # Playwright traces and screenshots of failed UI tests, uploaded by CI from test-results/.
 UI_ARTIFACTS = --tracing retain-on-failure --screenshot only-on-failure --output test-results
@@ -59,4 +59,7 @@ pre-commit-run:
 unit-tests:
 	uv run pytest -m unit
 
-ci-local: check-all unit-tests
+check-fixtures:
+	uv run pytest --setup-plan --alluredir=.pytest_cache/allure-plan -o log_cli=false -q
+
+ci-local: check-all check-fixtures unit-tests

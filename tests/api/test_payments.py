@@ -1,14 +1,12 @@
 import allure
 import pytest
 
-from tests.constants.endpoints import NON_EXISTENT_ID
+from tests.constants.endpoints import NON_EXISTENT_ID, NON_EXISTENT_USER_ID
 from tests.constants.payment_data import PAYMENT_CARD, PAYMENT_TICKETS_AMOUNT, REJECTED_PAYMENT_CARD
 from tests.models.movie_models import Movie
 from tests.models.payment_models import PaymentError, PaymentResponse, PaymentResult, PaymentsPage, PaymentStatus
 from tests.utils.assertions import assert_error_response, assert_model
 from tests.utils.decorators import allure_test_details
-
-NON_EXISTENT_USER_ID = "00000000-0000-0000-0000-000000000000"
 
 
 def _payment_payload(movie_id: int, **overrides: object) -> dict[str, object]:
@@ -28,244 +26,234 @@ def _assert_single_payment(
     return payment
 
 
-@allure.epic("Оплата")
-@allure.feature("Платежи")
+@allure.epic("Платежи")
+@allure.feature("Оплата и история платежей")
 class TestPayments:
     @allure_test_details(
-        story="Создание оплаты",
-        title="Проверка успешной оплаты",
-        description="""
-        Проверка, что пользователь может оплатить билеты тестовой картой.
-        Шаги:
-        1. Авторизованный пользователь отправляет платёж за существующий фильм.
-        2. API отвечает 201 со статусом SUCCESS.
-        3. Платёж появляется в списке платежей пользователя с суммой «цена × количество».
-        """,
+        story="Оплата билетов",
+        title="Пользователь оплачивает билеты тестовой картой",
+        description="API возвращает 201 и статус SUCCESS. В истории один платёж за фильм, а сумма равна цене билета, умноженной на количество.",
         severity=allure.severity_level.CRITICAL,
     )
     def test_create_payment_success(self, logged_in_user, created_movie):
         api_manager, user_id = logged_in_user
 
-        with allure.step("Создание платежа"):
+        with allure.step("Оплатить билеты тестовой картой"):
             response = api_manager.payment_api.create_payment(_payment_payload(created_movie.id), expected_status=201)
         assert assert_model(response, PaymentResult).status == PaymentStatus.SUCCESS
 
-        with allure.step("Проверка платежа в списке платежей пользователя"):
+        with allure.step("Сверить статус, количество билетов и сумму в истории платежей"):
             payments = assert_model(api_manager.payment_api.get_current_user_payments(expected_status=200), list)
             _assert_single_payment(payments, user_id=user_id, movie=created_movie, status=PaymentStatus.SUCCESS)
 
     @allure_test_details(
-        story="Создание оплаты",
-        title="Проверка отклонения оплаты невалидной картой",
-        description="Проверка, что платёж картой, которую не принимает платёжный сервис, отклоняется со статусом INVALID_CARD.",
+        story="Оплата билетов",
+        title="API отклоняет платёж по карте с неверным сроком действия",
+        description="API возвращает 400. В истории пользователя сохраняется один платёж со статусом INVALID_CARD.",
         severity=allure.severity_level.CRITICAL,
     )
     def test_create_payment_with_rejected_card(self, logged_in_user, created_movie):
         api_manager, user_id = logged_in_user
         payment_payload = _payment_payload(created_movie.id, card=REJECTED_PAYMENT_CARD)
 
-        with allure.step("Создание платежа отклоняемой картой"):
+        with allure.step("Оплатить билеты картой с неверным сроком действия"):
             response = api_manager.payment_api.create_payment(payment_payload, expected_status=400)
         assert assert_model(response, PaymentError).payment_status == PaymentStatus.INVALID_CARD
 
-        with allure.step("Проверка, что неуспешный платёж сохранён в истории со статусом INVALID_CARD"):
+        with allure.step("Проверить статус INVALID_CARD и сумму в истории платежей"):
             payments = assert_model(api_manager.payment_api.get_current_user_payments(expected_status=200), list)
             _assert_single_payment(payments, user_id=user_id, movie=created_movie, status=PaymentStatus.INVALID_CARD)
 
     @allure_test_details(
-        story="Создание оплаты",
-        title="Проверка ошибки оплаты без авторизации",
-        description="Проверка, что без токена авторизации платеж не создается.",
-        severity=allure.severity_level.NORMAL,
+        story="Права доступа",
+        title="Гость не может оплатить билеты",
+        description="Запрос на оплату без токена возвращает 401.",
     )
     def test_create_payment_unauthorized(self, api_manager, created_movie):
-        with allure.step("Создание платежа без авторизации"):
+        with allure.step("Оплатить билеты без токена"):
             response = api_manager.payment_api.create_payment(_payment_payload(created_movie.id), expected_status=401)
         assert_error_response(response, 401)
 
     @allure_test_details(
-        story="Получение платежей",
-        title="Проверка получения платежей пользователя администратором",
-        description="Проверка, что администратор видит платёж конкретного пользователя по его ID.",
-        severity=allure.severity_level.NORMAL,
+        story="История платежей",
+        title="Администратор видит платёж пользователя по его ID",
+        description="Запрос по ID пользователя возвращает оплаченные билеты с верной суммой и статусом SUCCESS.",
     )
     def test_admin_get_user_payments(self, logged_in_user, admin_api_manager, created_movie):
         api_manager, user_id = logged_in_user
-        api_manager.payment_api.create_payment(_payment_payload(created_movie.id), expected_status=201)
+        with allure.step("Оплатить билеты от имени пользователя"):
+            api_manager.payment_api.create_payment(_payment_payload(created_movie.id), expected_status=201)
 
-        with allure.step("Запрос платежей пользователя администратором"):
+        with allure.step("Запросить платежи пользователя от имени администратора"):
             response = admin_api_manager.payment_api.get_user_payments(user_id=user_id, expected_status=200)
 
-        payments = assert_model(response, list)
-        _assert_single_payment(payments, user_id=user_id, movie=created_movie, status=PaymentStatus.SUCCESS)
+        with allure.step("Сверить данные платежа в истории пользователя"):
+            payments = assert_model(response, list)
+            _assert_single_payment(payments, user_id=user_id, movie=created_movie, status=PaymentStatus.SUCCESS)
 
     @allure_test_details(
-        story="Получение платежей",
-        title="Проверка получения всех платежей администратором",
-        description="Проверка, что администратор получает постраничный список платежей всех пользователей.",
-        severity=allure.severity_level.NORMAL,
+        story="История платежей",
+        title="Администратор видит новый платёж в общем списке",
+        description="Среди 20 последних платежей есть один платёж пользователя за выбранный фильм с верной суммой и статусом SUCCESS.",
     )
     def test_admin_get_all_payments(self, logged_in_user, admin_api_manager, created_movie):
         api_manager, user_id = logged_in_user
-        api_manager.payment_api.create_payment(_payment_payload(created_movie.id), expected_status=201)
+        with allure.step("Оплатить билеты от имени пользователя"):
+            api_manager.payment_api.create_payment(_payment_payload(created_movie.id), expected_status=201)
 
-        with allure.step("Запрос последних платежей всех пользователей"):
+        with allure.step("Запросить последние 20 платежей всех пользователей"):
             response = admin_api_manager.payment_api.get_all_payments(
                 params={"createdAt": "desc", "pageSize": 20}, expected_status=200
             )
 
-        payments_page = assert_model(response, PaymentsPage)
-        assert payments_page.count >= len(payments_page.payments)
-        _assert_single_payment(
-            payments_page.payments, user_id=user_id, movie=created_movie, status=PaymentStatus.SUCCESS
-        )
+        with allure.step("Найти платёж в общем списке и сверить его данные"):
+            payments_page = assert_model(response, PaymentsPage)
+            assert payments_page.count >= len(payments_page.payments)
+            _assert_single_payment(
+                payments_page.payments, user_id=user_id, movie=created_movie, status=PaymentStatus.SUCCESS
+            )
 
 
-@allure.epic("Оплата")
-@allure.feature("Платежи")
+@allure.epic("Платежи")
+@allure.feature("Оплата и история платежей")
 class TestPaymentErrors:
     @allure_test_details(
-        story="Создание оплаты",
-        title="Проверка ошибки оплаты для несуществующего фильма",
-        description="Проверка, что API возвращает 404 при попытке оплатить несуществующий фильм.",
-        severity=allure.severity_level.NORMAL,
+        story="Оплата билетов",
+        title="Пользователь не может оплатить билеты на несуществующий фильм",
+        description="Если в каталоге нет фильма с таким ID, API возвращает 404.",
     )
     def test_create_payment_movie_not_found(self, logged_in_user):
         api_manager, _ = logged_in_user
-        with allure.step("Попытка создать платёж для несуществующего фильма"):
+        with allure.step("Оплатить билеты на фильм с неизвестным ID"):
             response = api_manager.payment_api.create_payment(_payment_payload(NON_EXISTENT_ID), expected_status=404)
         assert_error_response(response, 404)
 
     @allure_test_details(
-        story="Создание оплаты",
-        title="Проверка валидации тела запроса на оплату",
-        description="Проверка, что платёж с невалидным количеством билетов или без карты отклоняется с ошибкой 400.",
-        severity=allure.severity_level.NORMAL,
+        story="Данные платежа",
+        title="API отклоняет платёж {case}",
+        description="API возвращает 400 и указывает поле с ошибкой. История платежей остаётся пустой.",
     )
     @pytest.mark.parametrize(
-        ("overrides", "invalid_field"),
-        [({"amount": 0}, "amount"), ({"amount": -1}, "amount"), ({"card": None}, "card")],
-        ids=["zero-amount", "negative-amount", "no-card"],
+        ("case", "invalid_field", "invalid_value"),
+        [
+            pytest.param("за ноль билетов", "amount", 0, id="zero-amount"),
+            pytest.param("за отрицательное количество билетов", "amount", -1, id="negative-amount"),
+            pytest.param("без данных карты", "card", None, id="no-card"),
+        ],
     )
-    def test_create_payment_bad_request(self, logged_in_user, created_movie, overrides, invalid_field):
+    def test_create_payment_bad_request(self, logged_in_user, created_movie, case, invalid_field, invalid_value):
         api_manager, _ = logged_in_user
-        allure.dynamic.title(f"Проверка валидации оплаты: невалидное поле '{invalid_field}'")
 
-        with allure.step(f"Попытка создать платёж с {overrides}"):
+        with allure.step(f"Отправить платёж {case}"):
             response = api_manager.payment_api.create_payment(
-                _payment_payload(created_movie.id, **overrides), expected_status=400
+                _payment_payload(created_movie.id, **{invalid_field: invalid_value}), expected_status=400
             )
         assert invalid_field in assert_error_response(response, 400).message_text
 
-        with allure.step("Проверка, что платёж не создан"):
+        with allure.step("Проверить, что история платежей пуста"):
             assert api_manager.payment_api.get_current_user_payments(expected_status=200) == []
 
     @allure_test_details(
-        story="Получение платежей",
-        title="Проверка ошибки получения платежей без авторизации",
-        description="Проверка, что GET /user возвращает 401 без токена авторизации.",
-        severity=allure.severity_level.NORMAL,
+        story="Права доступа",
+        title="Гость не может открыть историю своих платежей",
+        description="Запрос GET /user без токена возвращает 401.",
     )
     def test_get_current_user_payments_unauthorized(self, api_manager):
-        with allure.step("Запрос платежей без авторизации"):
+        with allure.step("Запросить историю платежей без токена"):
             response = api_manager.payment_api.get_current_user_payments(expected_status=401)
         assert_error_response(response, 401)
 
     @allure_test_details(
-        story="Получение платежей",
-        title="Проверка ошибки получения платежей пользователя по ID без авторизации",
-        description="Проверка, что GET /user/{userId} возвращает 401 без токена авторизации.",
-        severity=allure.severity_level.NORMAL,
+        story="Права доступа",
+        title="Гость не может получить платежи по ID пользователя",
+        description="Без токена API возвращает 401 даже для неизвестного ID.",
     )
     def test_get_user_payments_by_id_unauthorized(self, api_manager):
-        with allure.step("Запрос платежей пользователя без авторизации"):
+        with allure.step("Запросить платежи по ID пользователя без токена"):
             response = api_manager.payment_api.get_user_payments(user_id=NON_EXISTENT_USER_ID, expected_status=401)
         assert_error_response(response, 401)
 
     @allure_test_details(
-        story="Получение платежей",
-        title="Проверка ошибки получения платежей пользователя обычным пользователем",
-        description="Проверка, что GET /user/{userId} возвращает 403 для пользователя без роли ADMIN.",
-        severity=allure.severity_level.NORMAL,
+        story="Права доступа",
+        title="Пользователь с ролью USER не может запросить платежи по ID",
+        description="Даже если пользователь указывает свой ID, запрос без прав администратора возвращает 403.",
     )
     def test_get_user_payments_by_id_forbidden(self, logged_in_user):
         api_manager, user_id = logged_in_user
-        with allure.step("Попытка получить платежи по userId от имени обычного пользователя"):
+        with allure.step("Запросить платежи по собственному ID с ролью USER"):
             response = api_manager.payment_api.get_user_payments(user_id=user_id, expected_status=403)
         assert_error_response(response, 403)
 
     @allure_test_details(
-        story="Получение платежей",
-        title="Проверка ошибки получения платежей несуществующего пользователя",
-        description="Проверка, что GET /user/{userId} возвращает 404 для несуществующего пользователя.",
-        severity=allure.severity_level.NORMAL,
+        story="История платежей",
+        title="API возвращает 404 при запросе платежей несуществующего пользователя",
+        description="Администратор запрашивает историю платежей по ID, которому не соответствует ни одна учётная запись.",
     )
     def test_get_user_payments_by_id_not_found(self, admin_api_manager):
-        with allure.step("Запрос платежей несуществующего пользователя"):
+        with allure.step("Запросить платежи по неизвестному ID пользователя"):
             response = admin_api_manager.payment_api.get_user_payments(
                 user_id=NON_EXISTENT_USER_ID, expected_status=404
             )
         assert_error_response(response, 404)
 
     @allure_test_details(
-        story="Получение платежей",
-        title="Проверка получения всех платежей без авторизации",
-        description="Проверка, что GET /find-all возвращает 401 без токена авторизации.",
-        severity=allure.severity_level.NORMAL,
+        story="Права доступа",
+        title="Гость не может получить общий список платежей",
+        description="Запрос GET /find-all без токена возвращает 401.",
     )
     def test_get_all_payments_unauthorized(self, api_manager):
-        with allure.step("Запрос всех платежей без авторизации"):
+        with allure.step("Запросить все платежи без токена"):
             response = api_manager.payment_api.get_all_payments(expected_status=401)
         assert_error_response(response, 401)
 
     @allure_test_details(
-        story="Получение платежей",
-        title="Проверка ошибки получения всех платежей обычным пользователем",
-        description="Проверка, что GET /find-all возвращает 403 для пользователя без роли ADMIN.",
-        severity=allure.severity_level.NORMAL,
+        story="Права доступа",
+        title="Пользователь с ролью USER не может получить общий список платежей",
+        description="Запрос GET /find-all без прав администратора возвращает 403.",
     )
     def test_get_all_payments_forbidden(self, logged_in_user):
         api_manager, _ = logged_in_user
-        with allure.step("Запрос всех платежей от обычного пользователя"):
+        with allure.step("Запросить все платежи с ролью USER"):
             response = api_manager.payment_api.get_all_payments(expected_status=403)
         assert_error_response(response, 403)
 
 
-@allure.epic("Оплата")
+@allure.epic("Платежи")
 @allure.feature("Поиск платежей")
 class TestPaymentQueries:
     @allure_test_details(
-        story="Фильтрация платежей",
-        title="Проверка получения всех платежей с фильтром по статусу",
-        description="Проверка, что фильтр status в GET /find-all возвращает платежи только выбранного статуса.",
+        story="Фильтры платежей",
+        title="API возвращает только платежи со статусом {status}",
+        description="Список платежей непустой. Статус каждого платежа совпадает со значением фильтра.",
         severity=allure.severity_level.MINOR,
     )
     @pytest.mark.parametrize("status", [PaymentStatus.SUCCESS, PaymentStatus.INVALID_CARD], ids=lambda s: s.value)
     def test_get_all_payments_filter_by_status(self, admin_api_manager, status):
-        allure.dynamic.title(f"Проверка фильтра платежей по статусу {status.value}")
-        with allure.step(f"Запрос платежей с фильтром status={status.value}"):
+        with allure.step(f"Запросить платежи со статусом {status}"):
             response = admin_api_manager.payment_api.get_all_payments(
                 params={"status": status.value}, expected_status=200
             )
 
-        payments_page = assert_model(response, PaymentsPage)
-        assert payments_page.payments, f"На стенде должны быть платежи со статусом {status.value}"
-        assert {payment.status for payment in payments_page.payments} == {status}
+        with allure.step("Проверить статус каждого платежа"):
+            payments_page = assert_model(response, PaymentsPage)
+            assert payments_page.payments, f"На стенде должны быть платежи со статусом {status}"
+            assert {payment.status for payment in payments_page.payments} == {status}
 
     @allure_test_details(
-        story="Фильтрация платежей",
-        title="Проверка получения всех платежей с пагинацией",
-        description="Проверка, что параметры page и pageSize работают в GET /find-all.",
+        story="Пагинация",
+        title="API возвращает пять платежей на первой странице",
+        description="При pageSize=5 число страниц соответствует общему числу платежей с округлением вверх.",
         severity=allure.severity_level.MINOR,
     )
     def test_get_all_payments_with_pagination(self, admin_api_manager):
         page_size = 5
         query_params = {"page": 1, "pageSize": page_size}
-        with allure.step(f"Запрос платежей с пагинацией: {query_params}"):
+        with allure.step("Запросить первую страницу из пяти платежей"):
             response = admin_api_manager.payment_api.get_all_payments(params=query_params, expected_status=200)
 
-        payments_page = assert_model(response, PaymentsPage)
-        assert len(payments_page.payments) == page_size
-        assert payments_page.page == 1
-        assert payments_page.page_size == page_size
-        assert payments_page.page_count == -(-payments_page.count // page_size)
+        with allure.step("Проверить размер, номер и общее число страниц"):
+            payments_page = assert_model(response, PaymentsPage)
+            assert len(payments_page.payments) == page_size
+            assert payments_page.page == 1
+            assert payments_page.page_size == page_size
+            assert payments_page.page_count == -(-payments_page.count // page_size)

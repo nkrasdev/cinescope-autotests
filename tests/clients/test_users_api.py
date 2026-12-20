@@ -2,8 +2,8 @@ from datetime import UTC, datetime
 from unittest.mock import Mock, patch
 
 from tests.clients.users_api import UsersAPI
-from tests.models.response_models import UsersPage
-from tests.models.user_models import UpdatedUser
+from tests.models.response_models import ErrorResponse, UsersPage
+from tests.models.user_models import UpdatedUser, User
 
 
 def _user_payload() -> dict[str, object]:
@@ -26,7 +26,7 @@ def _users_api() -> UsersAPI:
 
 def test_get_users_parses_documented_page_envelope() -> None:
     users_api = _users_api()
-    response = Mock(ok=True)
+    response = Mock(ok=True, status_code=200)
     response.json.return_value = {
         "users": [_user_payload()],
         "count": 1,
@@ -44,7 +44,7 @@ def test_get_users_parses_documented_page_envelope() -> None:
 
 def test_edit_user_parses_response_without_inventing_missing_id() -> None:
     users_api = _users_api()
-    response = Mock(ok=True)
+    response = Mock(ok=True, status_code=200)
     user_without_id = _user_payload()
     user_without_id.pop("id")
     response.json.return_value = user_without_id
@@ -56,3 +56,30 @@ def test_edit_user_parses_response_without_inventing_missing_id() -> None:
 
     assert isinstance(updated_user, UpdatedUser)
     assert not hasattr(updated_user, "id")
+
+
+def test_delete_user_distinguishes_empty_success_from_deleted_user() -> None:
+    client = _users_api()
+    empty = Mock(status_code=200, content=b"")
+    profile = Mock(status_code=200, content=b"{}")
+    profile.json.return_value = _user_payload()
+
+    with patch.object(client, "delete", side_effect=[empty, profile]):
+        assert client.delete_user("1") is None
+        deleted = client.delete_user("2")
+
+    empty.json.assert_not_called()
+    assert isinstance(deleted, User)
+    assert deleted.id == _user_payload()["id"]
+
+
+def test_delete_user_keeps_empty_error_response() -> None:
+    client = _users_api()
+    response = Mock(status_code=404, content=b"", text="", reason="Not Found")
+    response.json.side_effect = ValueError()
+
+    with patch.object(client, "delete", return_value=response):
+        error = client.delete_user("1", expected_status=None)
+
+    assert isinstance(error, ErrorResponse)
+    assert error.status_code == 404

@@ -25,7 +25,7 @@ repos:
     hooks:
       - id: ty
         name: ty
-        entry: uv run ty check tests --exclude tests/ui/ --force-exclude
+        entry: uv run ty check
         language: system
         pass_filenames: false
 

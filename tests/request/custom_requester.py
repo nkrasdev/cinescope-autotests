@@ -5,16 +5,19 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from typing import Any
+from urllib.parse import urlsplit
 
 import allure
 import requests
 from pydantic import ValidationError
 
 from tests.models.response_models import ErrorResponse
+from tests.request.reporting import attach_request, attach_response
 from tests.utils.logging_utils import log_event
 from tests.utils.sensitive_data import redact_data, redact_header_value, sanitize_body, sanitize_url
 
-HTTP_BAD_GATEWAY = 502
+HTTP_OK = 200
+HTTP_REDIRECT = 300
 
 
 class CustomRequester:
@@ -22,7 +25,7 @@ class CustomRequester:
     DEFAULT_TIMEOUT_SECONDS = 30
     RETRYABLE_EXCEPTIONS = (requests.exceptions.Timeout, requests.exceptions.ConnectionError)
     RETRYABLE_METHODS = frozenset({"DELETE", "GET", "HEAD", "OPTIONS", "PUT"})
-    GATEWAY_ERROR_STATUSES = frozenset({HTTP_BAD_GATEWAY, 503, 504})
+    GATEWAY_ERROR_STATUSES = frozenset({502, 503, 504})
     MAX_REQUEST_ATTEMPTS = 2
     RETRY_DELAY_SECONDS = 1.0
     SLEEP_FN = staticmethod(time.sleep)
@@ -58,12 +61,12 @@ class CustomRequester:
         if json_data is not None:
             request_options["json"] = json_data
 
-        step_name = f"Выполнение {method.upper()} запроса на {reporting_url}"
+        step_name = f"Отправить {method} {urlsplit(reporting_url).path}"
         with allure.step(step_name):
-            self._attach_request_details(method, reporting_url, params, data, json_data)
+            attach_request(method, url, params, data, json_data)
 
             response = self._request_with_retries(method.upper(), url, reporting_url, request_options)
-            self._attach_response_details(response)
+            attach_response(response)
             self.log_request_and_response(response)
             self._assert_expected_status(response, expected_status)
 
@@ -76,16 +79,18 @@ class CustomRequester:
         reporting_url: str,
         request_options: dict[str, Any],
     ) -> requests.Response:
-        for attempt in range(1, self.MAX_REQUEST_ATTEMPTS + 1):
-            is_last_attempt = attempt == self.MAX_REQUEST_ATTEMPTS
+        # A gateway failure does not tell us whether the server already applied a write.
+        attempts = self.MAX_REQUEST_ATTEMPTS if method in self.RETRYABLE_METHODS else 1
+        for attempt in range(1, attempts + 1):
+            is_last_attempt = attempt == attempts
             try:
                 response = self.session.request(method, url, **request_options)
             except self.RETRYABLE_EXCEPTIONS as exc:
-                if is_last_attempt or method not in self.RETRYABLE_METHODS:
+                if is_last_attempt:
                     raise
                 retry_reason = type(exc).__name__
             else:
-                if is_last_attempt or not self._is_retryable_gateway_error(method, response.status_code):
+                if is_last_attempt or response.status_code not in self.GATEWAY_ERROR_STATUSES:
                     return response
                 retry_reason = f"HTTP {response.status_code}"
 
@@ -98,19 +103,12 @@ class CustomRequester:
                 url=reporting_url,
                 error_type=retry_reason,
                 attempt=attempt + 1,
-                max_attempts=self.MAX_REQUEST_ATTEMPTS,
+                max_attempts=attempts,
                 delay_sec=self.RETRY_DELAY_SECONDS,
             )
             self.SLEEP_FN(self.RETRY_DELAY_SECONDS)
 
         raise RuntimeError(f"Не удалось выполнить запрос {method} {reporting_url}")
-
-    def _is_retryable_gateway_error(self, method: str, status_code: int) -> bool:
-        """Proxy errors of the stand: the application did not produce this response itself."""
-        if status_code == HTTP_BAD_GATEWAY:
-            # The proxy could not reach the service at all, so even a non-idempotent request was not applied.
-            return True
-        return status_code in self.GATEWAY_ERROR_STATUSES and method in self.RETRYABLE_METHODS
 
     def get(
         self,
@@ -180,8 +178,8 @@ class CustomRequester:
 
         safe_response_body = sanitize_body(response.text)
         raise AssertionError(
-            f"Ожидался статус-код {expected_status}, но получен {response.status_code}. "
-            f"Тело ответа: {safe_response_body}"
+            f"Ожидался HTTP {expected_status}, получен HTTP {response.status_code}. "
+            f"Ответ сервера — {self._truncate_payload(safe_response_body)}"
         )
 
     @staticmethod
@@ -218,7 +216,7 @@ class CustomRequester:
         **context: Any,
     ) -> ParsedT | ErrorResponse:
         """Validate a 2xx body with `parse`; turn any other response into ErrorResponse."""
-        if not response.ok:
+        if not HTTP_OK <= response.status_code < HTTP_REDIRECT:
             return self.parse_and_log_error(
                 response, domain=domain, action=f"{action}_failed", level=logging.WARNING, **context
             )
@@ -240,55 +238,6 @@ class CustomRequester:
         log_context.update(context)
         log_event(self.logger, domain, action, level=level, **log_context)
         return error
-
-    def _attach_request_details(
-        self,
-        method: str,
-        url: str,
-        params: Mapping[str, Any] | None,
-        data: Any,
-        json_data: Any,
-    ) -> None:
-        allure.attach(
-            body=f"{method.upper()} {url}",
-            name="Request Line",
-            attachment_type=allure.attachment_type.TEXT,
-        )
-        if params is not None:
-            allure.attach(
-                body=json.dumps(redact_data(params), indent=4, ensure_ascii=False, default=str),
-                name="Query Parameters",
-                attachment_type=allure.attachment_type.JSON,
-            )
-        if json_data is not None:
-            allure.attach(
-                body=json.dumps(redact_data(json_data), indent=4, ensure_ascii=False, default=str),
-                name="Request Body (JSON)",
-                attachment_type=allure.attachment_type.JSON,
-            )
-        if data is not None:
-            raw_data = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else str(data)
-            allure.attach(
-                body=sanitize_body(raw_data),
-                name="Request Body (Data)",
-                attachment_type=allure.attachment_type.TEXT,
-            )
-
-    def _attach_response_details(self, response: requests.Response) -> None:
-        status_code = response.status_code
-        allure.attach(
-            body=str(status_code),
-            name="Response Status Code",
-            attachment_type=allure.attachment_type.TEXT,
-        )
-        try:
-            response_body = json.dumps(redact_data(response.json()), indent=4, ensure_ascii=False, default=str)
-            attachment_type = allure.attachment_type.JSON
-        except (ValueError, AttributeError):
-            response_body = sanitize_body(response.text)
-            attachment_type = allure.attachment_type.TEXT
-
-        allure.attach(body=response_body, name="Response Body", attachment_type=attachment_type)
 
     @staticmethod
     def _truncate_payload(payload: str, max_length: int = 4000) -> str:

@@ -51,6 +51,12 @@ def test_sanitize_url_redacts_token_query_parameter() -> None:
     assert "page=1" in sanitized_url
 
 
+@pytest.mark.parametrize("separator", ["@", "%40"])
+def test_sanitize_url_redacts_email_path_segment(separator: str) -> None:
+    url = f"https://example.test/user/alice{separator}example.com/profile?page=2"
+    assert sanitize_url(url) == "https://example.test/user/<redacted>/profile?page=2"
+
+
 @pytest.mark.parametrize(
     ("header", "value", "expected"),
     [

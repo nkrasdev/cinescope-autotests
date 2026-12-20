@@ -10,7 +10,7 @@ class UserInReview(ApiModel):
 
 
 class UserDetails(ApiModel):
-    email: str
+    email: str = Field(repr=False)
     full_name: str = Field(alias="fullName")
     roles: list[str]
     verified: bool
@@ -28,6 +28,6 @@ class UpdatedUser(UserDetails):
 
 class UserSummary(ApiModel):
     id: str
-    email: str
+    email: str = Field(repr=False)
     full_name: str = Field(alias="fullName")
     roles: list[str]

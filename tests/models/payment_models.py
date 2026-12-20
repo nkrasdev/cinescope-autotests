@@ -1,5 +1,5 @@
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import Field
 
@@ -7,7 +7,7 @@ from tests.models.base import ApiModel
 from tests.models.response_models import ErrorResponse
 
 
-class PaymentStatus(str, Enum):
+class PaymentStatus(StrEnum):
     SUCCESS = "SUCCESS"
     INVALID_CARD = "INVALID_CARD"
     ERROR = "ERROR"

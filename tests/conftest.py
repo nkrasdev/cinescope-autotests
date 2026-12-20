@@ -13,6 +13,7 @@ from tests.constants.endpoints import BASE_URL
 from tests.models.movie_models import Movie
 from tests.models.request_models import MovieCreate, UserCreate
 from tests.models.response_models import GenreResponse, LoginResponse
+from tests.utils.allure_metadata import check_scenario_details, label_suites
 from tests.utils.artifacts import capture_failure_screenshot
 from tests.utils.catalog_factory import GenreFactory, MovieFactory
 from tests.utils.data_generator import MovieDataGenerator, UserDataGenerator
@@ -28,30 +29,14 @@ FIXTURE_LOGIN_ATTEMPTS = 3
 FIXTURE_LOGIN_RETRY_DELAY_SECONDS = 1.0
 HTTP_SERVER_ERROR = 500
 
-_ALLURE_SUB_SUITES = (
-    ("auth", "Аутентификация"),
-    ("payment", "Платежи"),
-    ("movie", "Фильмы"),
-    ("main_page", "Главная"),
-    ("genre", "Жанры"),
-    ("review", "Отзывы"),
-    ("user", "Пользователи"),
-)
-
-
-def _infer_allure_sub_suite(path: Path) -> str:
-    stem = path.stem.lower()
-    for fragment, sub_suite in _ALLURE_SUB_SUITES:
-        if fragment in stem:
-            return sub_suite
-    return stem.replace("test_", "").replace("_", " ").title()
+API_TESTS = Path(__file__).parent / "api"
 
 
 def _test_layer(item: pytest.Item) -> str:
     """Classify a test by the kind of environment it needs: `ui`, `api` or offline `unit`."""
     if item.get_closest_marker("ui"):
         return "ui"
-    if "tests/api/" in item.path.as_posix():
+    if item.path.is_relative_to(API_TESTS):
         return "api"
     return "unit"
 
@@ -95,16 +80,14 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         layer = _test_layer(item)
         if layer != "ui":
             item.add_marker(getattr(pytest.mark, layer))
+        label_suites(item, layer)
         if group := xdist_group_for_module(item.path.stem):
             item.add_marker(pytest.mark.xdist_group(group))
 
 
-@pytest.fixture(autouse=True)
-def allure_layer_labels(request: pytest.FixtureRequest) -> None:
-    layer = _test_layer(request.node)
-    allure.dynamic.parent_suite("Cinescope")
-    allure.dynamic.suite({"api": "API", "ui": "UI"}.get(layer, "Unit"))
-    allure.dynamic.sub_suite(_infer_allure_sub_suite(request.node.path))
+def pytest_collection_finish(session: pytest.Session) -> None:
+    if session.config.getoption("setupplan"):
+        check_scenario_details(session.items)
 
 
 @pytest.hookimpl(wrapper=True)
@@ -118,7 +101,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
         if screenshot_path is not None:
             allure.attach.file(
                 str(screenshot_path),
-                name=f"screenshot ({report.when})",
+                name="Снимок экрана при подготовке" if report.when == "setup" else "Снимок экрана при сбое",
                 attachment_type=allure.attachment_type.PNG,
             )
     return report
@@ -270,14 +253,6 @@ def registered_account(registered_user_factory: RegisteredUserFactory) -> Create
 def registered_user(registered_account: CreatedUser) -> UserCreate:
     """Credentials of `registered_account`."""
     return registered_account.credentials
-
-
-@pytest.fixture
-def new_registered_user(
-    api_manager: ApiManager,
-    registered_user: UserCreate,
-) -> tuple[ApiManager, UserCreate]:
-    return api_manager, registered_user
 
 
 @pytest.fixture

@@ -1,5 +1,5 @@
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import Field
 
@@ -7,7 +7,7 @@ from tests.models.base import ApiModel
 from tests.models.user_models import UserInReview
 
 
-class Location(str, Enum):
+class Location(StrEnum):
     MSK = "MSK"
     SPB = "SPB"
 

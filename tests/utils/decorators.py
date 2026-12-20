@@ -8,10 +8,11 @@ R = TypeVar("R")
 
 
 def allure_test_details(
+    *,
     story: str,
     title: str,
     description: str,
-    severity: allure.severity_level,
+    severity: allure.severity_level = allure.severity_level.NORMAL,
 ) -> Callable[[Callable[P, R]], Callable[P, R]]:
     """Apply the standard Allure metadata without adding a wrapper frame."""
 

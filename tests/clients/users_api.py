@@ -1,6 +1,8 @@
 from collections.abc import Mapping
 from typing import Any
 
+import requests
+
 from tests.constants.endpoints import (
     CURRENT_USER_ENDPOINT,
     USER_BY_ID_ENDPOINT,
@@ -52,6 +54,9 @@ class UsersAPI(CustomRequester):
         )
         return self.parse_response(response, UpdatedUser.model_validate, domain="user", action="edit", user_id=user_id)
 
-    def delete_user(self, user_id: str, expected_status: int | None = 200) -> UserApiResponse:
+    def delete_user(self, user_id: str, expected_status: int | None = 200) -> UserApiResponse | None:
         response = self.delete(USER_BY_ID_ENDPOINT.format(user_id=user_id), expected_status=expected_status)
+        # DEV can return an empty 200. Preserve that distinction for the response contract test.
+        if response.status_code == requests.codes.ok and not response.content:
+            return None
         return self.parse_response(response, User.model_validate, domain="user", action="delete", user_id=user_id)

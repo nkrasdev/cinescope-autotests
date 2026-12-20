@@ -61,6 +61,9 @@ class MoviesAPI(CustomRequester):
         *,
         expected_status: int | None = 200,
     ) -> MoviesPageResponse:
+        # requests encodes bool as "True"/"False", but the catalogue only accepts lowercase.
+        if params is not None and isinstance(published := params.get("published"), bool):
+            params = {**params, "published": str(published).lower()}
         response = self.get(MOVIES_ENDPOINT, params=params, expected_status=expected_status)
         return self.parse_response(response, MoviesPage.model_validate, domain="movie", action="list", params=params)
 

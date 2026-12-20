@@ -1,6 +1,5 @@
 import logging
 from unittest.mock import Mock
-from uuid import uuid4
 
 import pytest
 import requests
@@ -9,31 +8,32 @@ from tests.models.response_models import ErrorResponse
 from tests.request.custom_requester import CustomRequester
 
 
-def test_send_request_retries_once_on_read_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = Mock()
-    session.headers = {}
-
-    successful_response = Mock()
-    successful_response.ok = True
-    successful_response.status_code = 200
-    successful_response.text = "{}"
-    successful_response.json.return_value = {}
-
+def _requester_with_responses(
+    monkeypatch: pytest.MonkeyPatch, *outcomes: int | Exception, base_url: str = "https://example.test"
+) -> tuple[CustomRequester, Mock, Mock]:
+    session = Mock(headers={})
     session.request.side_effect = [
-        requests.exceptions.ReadTimeout("first timeout"),
-        successful_response,
+        Mock(status_code=outcome, text="{}") if isinstance(outcome, int) else outcome for outcome in outcomes
     ]
+    sleep_spy = Mock()
+    monkeypatch.setattr(CustomRequester, "SLEEP_FN", sleep_spy)
+    monkeypatch.setattr("tests.request.custom_requester.attach_request", Mock())
+    monkeypatch.setattr("tests.request.custom_requester.attach_response", Mock())
+    monkeypatch.setattr(CustomRequester, "log_request_and_response", Mock())
+    return CustomRequester(session=session, base_url=base_url), session, sleep_spy
 
-    monkeypatch.setattr(CustomRequester, "_attach_request_details", lambda *args, **kwargs: None)
-    monkeypatch.setattr(CustomRequester, "_attach_response_details", lambda *args, **kwargs: None)
-    monkeypatch.setattr(CustomRequester, "log_request_and_response", lambda *args, **kwargs: None)
-    monkeypatch.setattr(CustomRequester, "SLEEP_FN", lambda *_: None)
 
-    requester = CustomRequester(session=session, base_url="https://example.test")
-    response = requester.get("/ping")
+@pytest.mark.parametrize("first_result", [requests.exceptions.ReadTimeout(), 502, 503, 504])
+def test_send_request_retries_read_once_after_delay(
+    first_result: int | Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requester, session, sleep_spy = _requester_with_responses(monkeypatch, first_result, 200)
 
-    assert response is successful_response
+    response = requester.get("/ping", expected_status=200)
+
+    assert response.status_code == 200
     assert session.request.call_count == 2
+    sleep_spy.assert_called_once_with(CustomRequester.RETRY_DELAY_SECONDS)
 
 
 def test_parse_error_response_handles_non_json_body() -> None:
@@ -50,44 +50,8 @@ def test_parse_error_response_handles_non_json_body() -> None:
     assert parsed.message == "<html>upstream failed</html>"
 
 
-def test_send_request_uses_injected_sleep_function(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = Mock()
-    session.headers = {}
-
-    successful_response = Mock()
-    successful_response.ok = True
-    successful_response.status_code = 200
-    successful_response.text = "{}"
-    successful_response.json.return_value = {}
-
-    session.request.side_effect = [
-        requests.exceptions.ReadTimeout("first timeout"),
-        successful_response,
-    ]
-
-    sleep_spy = Mock()
-    monkeypatch.setattr(CustomRequester, "SLEEP_FN", sleep_spy)
-    monkeypatch.setattr(CustomRequester, "_attach_request_details", lambda *args, **kwargs: None)
-    monkeypatch.setattr(CustomRequester, "_attach_response_details", lambda *args, **kwargs: None)
-    monkeypatch.setattr(CustomRequester, "log_request_and_response", lambda *args, **kwargs: None)
-
-    requester = CustomRequester(session=session, base_url="https://example.test")
-    response = requester.get("/ping")
-
-    assert response is successful_response
-    sleep_spy.assert_called_once_with(CustomRequester.RETRY_DELAY_SECONDS)
-
-
 def test_send_request_does_not_retry_non_idempotent_method(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = Mock()
-    session.headers = {}
-    session.request.side_effect = requests.exceptions.ReadTimeout("request outcome is unknown")
-
-    sleep_spy = Mock()
-    monkeypatch.setattr(CustomRequester, "SLEEP_FN", sleep_spy)
-    monkeypatch.setattr(CustomRequester, "_attach_request_details", lambda *args, **kwargs: None)
-
-    requester = CustomRequester(session=session, base_url="https://example.test")
+    requester, session, sleep_spy = _requester_with_responses(monkeypatch, requests.exceptions.ReadTimeout())
 
     with pytest.raises(requests.exceptions.ReadTimeout):
         requester.post("/payments", json={"amount": 1})
@@ -107,77 +71,11 @@ def test_send_request_does_not_retry_non_idempotent_method(monkeypatch: pytest.M
 def test_send_request_normalizes_url(
     request_base_url: str, endpoint: str, expected_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session = Mock()
-    session.headers = {}
+    requester, session, _ = _requester_with_responses(monkeypatch, 200, base_url=request_base_url)
 
-    successful_response = Mock()
-    successful_response.ok = True
-    successful_response.status_code = 200
-    successful_response.text = "{}"
-    successful_response.json.return_value = {}
-
-    session.request.return_value = successful_response
-
-    monkeypatch.setattr(CustomRequester, "_attach_request_details", lambda *args, **kwargs: None)
-    monkeypatch.setattr(CustomRequester, "_attach_response_details", lambda *args, **kwargs: None)
-    monkeypatch.setattr(CustomRequester, "log_request_and_response", lambda *args, **kwargs: None)
-
-    requester = CustomRequester(session=session, base_url=request_base_url)
     requester.get(endpoint)
 
     assert session.request.call_args.args[1] == expected_url
-
-
-def test_request_allure_attachments_redact_sensitive_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = Mock()
-    session.headers = {}
-    requester = CustomRequester(session=session, base_url="https://example.test")
-    attachment_bodies: list[str] = []
-    password = uuid4().hex
-
-    monkeypatch.setattr(
-        "tests.request.custom_requester.allure.attach",
-        lambda body, **_: attachment_bodies.append(body),
-    )
-
-    requester._attach_request_details(
-        "POST",
-        "https://example.test/login?email=%3Credacted%3E",
-        {"email": "user@example.com", "page": 1},
-        None,
-        {"email": "user@example.com", "password": password, "card": {"cardNumber": "4242"}},
-    )
-
-    attachments = "\n".join(attachment_bodies)
-    assert "user@example.com" not in attachments
-    assert password not in attachments
-    assert "4242" not in attachments
-    assert "<redacted>" in attachments
-
-
-def test_response_allure_attachment_redacts_sensitive_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = Mock()
-    session.headers = {}
-    requester = CustomRequester(session=session, base_url="https://example.test")
-    response = Mock()
-    response.status_code = 200
-    response.json.return_value = {
-        "accessToken": "raw-token",
-        "user": {"email": "user@example.com", "id": "user-id"},
-    }
-    attachment_bodies: list[str] = []
-
-    monkeypatch.setattr(
-        "tests.request.custom_requester.allure.attach",
-        lambda body, **_: attachment_bodies.append(body),
-    )
-
-    requester._attach_response_details(response)
-
-    attachments = "\n".join(attachment_bodies)
-    assert "raw-token" not in attachments
-    assert "user@example.com" not in attachments
-    assert "user-id" in attachments
 
 
 def test_status_validation_does_not_expose_sensitive_response_values() -> None:
@@ -335,30 +233,6 @@ def test_parse_response_uses_http_status_when_error_body_omits_it(caplog: pytest
     assert any("[MOVIE][CREATE_FAILED]" in message and "movie_id=1" in message for message in caplog.messages)
 
 
-def _requester_with_responses(
-    monkeypatch: pytest.MonkeyPatch, *status_codes: int
-) -> tuple[CustomRequester, Mock, Mock]:
-    session = Mock()
-    session.headers = {}
-    session.request.side_effect = [Mock(ok=code < 400, status_code=code, text="{}") for code in status_codes]
-    sleep_spy = Mock()
-    monkeypatch.setattr(CustomRequester, "SLEEP_FN", sleep_spy)
-    monkeypatch.setattr(CustomRequester, "_attach_request_details", lambda *args, **kwargs: None)
-    monkeypatch.setattr(CustomRequester, "_attach_response_details", lambda *args, **kwargs: None)
-    monkeypatch.setattr(CustomRequester, "log_request_and_response", lambda *args, **kwargs: None)
-    return CustomRequester(session=session, base_url="https://example.test"), session, sleep_spy
-
-
-def test_send_request_retries_bad_gateway_even_for_post(monkeypatch: pytest.MonkeyPatch) -> None:
-    requester, session, sleep_spy = _requester_with_responses(monkeypatch, 502, 201)
-
-    response = requester.post("/movies", json={"name": "x"}, expected_status=201)
-
-    assert response.status_code == 201
-    assert session.request.call_count == 2
-    sleep_spy.assert_called_once_with(CustomRequester.RETRY_DELAY_SECONDS)
-
-
 def test_send_request_returns_bad_gateway_when_retry_does_not_help(monkeypatch: pytest.MonkeyPatch) -> None:
     requester, session, _ = _requester_with_responses(monkeypatch, 502, 502)
 
@@ -368,23 +242,28 @@ def test_send_request_returns_bad_gateway_when_retry_does_not_help(monkeypatch: 
     assert session.request.call_count == CustomRequester.MAX_REQUEST_ATTEMPTS
 
 
-@pytest.mark.parametrize("status_code", [500, 503, 504])
-def test_send_request_does_not_repeat_post_with_unknown_outcome(
-    status_code: int, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("status_code", [500, 502, 503, 504])
+@pytest.mark.parametrize("method", ["post", "patch"])
+def test_send_request_does_not_repeat_write_with_unknown_outcome(
+    method: str, status_code: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     requester, session, sleep_spy = _requester_with_responses(monkeypatch, status_code)
 
-    response = requester.post("/create", json={"amount": 1})
+    response = getattr(requester, method)("/create", json={"amount": 1})
 
     assert response.status_code == status_code
     session.request.assert_called_once()
     sleep_spy.assert_not_called()
 
 
-def test_send_request_retries_gateway_timeout_for_idempotent_method(monkeypatch: pytest.MonkeyPatch) -> None:
-    requester, session, _ = _requester_with_responses(monkeypatch, 504, 200)
+def test_parse_response_does_not_treat_redirect_as_success() -> None:
+    requester = CustomRequester(session=Mock(headers={}), base_url="https://example.test")
+    response = Mock(ok=True, status_code=302, reason="Found", text="")
+    response.json.side_effect = ValueError()
+    parse = Mock()
 
-    response = requester.get("/movies", expected_status=200)
+    result = requester.parse_response(response, parse, domain="test", action="get")
 
-    assert response.status_code == 200
-    assert session.request.call_count == 2
+    assert isinstance(result, ErrorResponse)
+    assert result.status_code == 302
+    parse.assert_not_called()

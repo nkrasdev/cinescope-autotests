@@ -31,7 +31,10 @@ class PaymentAPI(CustomRequester):
     ) -> PaymentCreateResponse:
         """Return PaymentResult only for 2xx; a rejected card comes back as PaymentError."""
         response = self.post(PAYMENT_CREATE_ENDPOINT, json=request_payload, expected_status=expected_status)
-        if not response.ok and (payment_error := self._parse_rejected_payment(response)) is not None:
+        if (
+            response.status_code == requests.codes.bad_request
+            and (payment_error := self._parse_rejected_payment(response)) is not None
+        ):
             return payment_error
         return self.parse_response(
             response,
@@ -49,7 +52,7 @@ class PaymentAPI(CustomRequester):
 
         error_details = response_payload.get("error") if isinstance(response_payload, dict) else None
         payment_status = error_details.get("status") if isinstance(error_details, dict) else None
-        if payment_status not in {status.value for status in PaymentStatus}:
+        if payment_status != PaymentStatus.INVALID_CARD:
             return None
 
         log_event(self.logger, "payment", "create_rejected", level=logging.WARNING, status=payment_status)

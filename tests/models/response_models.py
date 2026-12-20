@@ -6,13 +6,13 @@ from tests.models.user_models import User, UserSummary
 
 
 class LoginResponse(ApiModel):
-    access_token: str = Field(alias="accessToken")
+    access_token: str = Field(alias="accessToken", repr=False)
     expires_in: int = Field(alias="expiresIn")
     user: UserSummary
 
 
 class RefreshedTokens(ApiModel):
-    access_token: str = Field(alias="accessToken")
+    access_token: str = Field(alias="accessToken", repr=False)
     expires_in: int = Field(alias="expiresIn")
 
 

@@ -7,9 +7,9 @@ from tests.models.movie_models import Location
 
 
 class UserCreate(ApiModel):
-    email: EmailStr
+    email: EmailStr = Field(repr=False)
     full_name: Annotated[str, Field(min_length=1, alias="fullName")]
-    password: Annotated[str, Field(min_length=8)]
+    password: Annotated[str, Field(min_length=8, repr=False)]
 
 
 class MovieCreate(ApiModel):

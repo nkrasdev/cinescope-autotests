@@ -2,7 +2,7 @@ import json
 import re
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 REDACTED_VALUE = "<redacted>"
 
@@ -83,11 +83,14 @@ def sanitize_body(body: str) -> str:
 
 
 def sanitize_url(url: str) -> str:
-    """Redact sensitive query values, leaving the rest of the URL readable."""
+    """Redact query credentials and email addresses used as path parameters by the users API."""
     parsed_url = urlsplit(url)
+    safe_path = "/".join(
+        REDACTED_VALUE if "@" in unquote(segment) else segment for segment in parsed_url.path.split("/")
+    )
     query_fields = parse_qsl(parsed_url.query, keep_blank_values=True)
     safe_query = urlencode(
         [(key, REDACTED_VALUE if is_sensitive_key(key) else value) for key, value in query_fields],
         doseq=True,
     )
-    return urlunsplit((parsed_url.scheme, parsed_url.netloc, parsed_url.path, safe_query, parsed_url.fragment))
+    return urlunsplit((parsed_url.scheme, parsed_url.netloc, safe_path, safe_query, parsed_url.fragment))

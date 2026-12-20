@@ -2,6 +2,8 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+import requests
+
 from tests.constants.endpoints import (
     ADMIN_EMAIL,
     ADMIN_PASSWORD,
@@ -61,6 +63,8 @@ class AuthAPI(CustomRequester):
 
     def logout(self, expected_status: int = 200) -> LogoutApiResponse:
         response = self.get(LOGOUT_ENDPOINT, expected_status=expected_status)
+        if response.status_code == requests.codes.ok and response.text.strip() == "OK":
+            return LogoutResponse(message=response.text.strip())
         return self.parse_response(response, LogoutResponse.model_validate, domain="auth", action="logout")
 
     def refresh_token(self, expected_status: int = 200) -> RefreshTokenApiResponse:
